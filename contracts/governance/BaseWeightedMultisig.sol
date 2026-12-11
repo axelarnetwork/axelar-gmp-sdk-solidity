@@ -190,7 +190,7 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
         bytes32 messageHash,
         WeightedSigners calldata weightedSigners,
         bytes[] calldata signatures
-    ) internal pure {
+    ) internal view {
         WeightedSigner[] calldata signers = weightedSigners.signers;
         uint256 signersLength = signers.length;
         uint256 signaturesLength = signatures.length;
@@ -201,7 +201,7 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
         // this requires both signers and signatures to be sorted
         // having it sorted allows us to avoid the full inner loop to find a match
         for (uint256 i; i < signaturesLength; ++i) {
-            address recoveredSigner = ECDSA.recover(messageHash, signatures[i]);
+            address recoveredSigner = _recoverSigner(messageHash, signatures[i]);
 
             // looping through remaining signers to find a match
             for (; signerIndex < signersLength && recoveredSigner != signers[signerIndex].signer; ++signerIndex) {}
@@ -226,6 +226,19 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
 
         // if weight sum below threshold
         revert LowSignaturesWeight();
+    }
+
+    /**
+     * @notice Returns the signer of a signature over messageHash, to match against the signer addresses
+     * @dev The default is ECDSA: the address of the key that signed. Derived contracts can override this
+     *      to support other signature schemes. An invalid signature must revert or return an address
+     *      that is not a signer.
+     * @param messageHash The hash of the message that was signed
+     * @param signature The signature
+     * @return The signer address
+     */
+    function _recoverSigner(bytes32 messageHash, bytes calldata signature) internal view virtual returns (address) {
+        return ECDSA.recover(messageHash, signature);
     }
 
     /**

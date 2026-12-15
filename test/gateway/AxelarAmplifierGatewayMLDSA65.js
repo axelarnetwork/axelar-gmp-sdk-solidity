@@ -58,6 +58,8 @@ describe('AxelarAmplifierGatewayMLDSA65', () => {
 
     // the algorithm byte of an ML-DSA-65 entry (ALGORITHM_ML_DSA_65 of tofnd and ampd)
     const ALGORITHM_ML_DSA_65 = '0x02';
+    // the same with the stored public key flag (0x80): the entry carries the signer address instead of the key
+    const ALGORITHM_ML_DSA_65_STORED_KEY = '0x82';
 
     // proof signed by ML-DSA-65 signers: each entry is 0x02 || publicKey || signature over messageHashToSign
     const mlDsaProof = async (gateway, data, weightedSigners, signers) => {
@@ -263,6 +265,105 @@ describe('AxelarAmplifierGatewayMLDSA65', () => {
             await gateway.approveMessages(messages, approval, gasOptions);
 
             expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+    });
+
+    describe('with ML-DSA-65 public keys stored after rotation', () => {
+        const signersC = ['c0', 'c1', 'c2'].map(mlDsaSigner);
+        const setC = weightedSignersOf(signersC, 2, 'C');
+        let gateway;
+
+        // short entry once the key is stored: 0x82 || signer address || signature
+        const storedKeyProof = async (data, weightedSigners, signers) => {
+            const signersHash = keccak256(encodeWeightedSigners(weightedSigners));
+            const messageHash = arrayify(await gateway.messageHashToSign(signersHash, keccak256(data)));
+
+            const signatures = sortBy(signers, (signer) => signer.address.toLowerCase()).map((signer) =>
+                hexConcat([
+                    ALGORITHM_ML_DSA_65_STORED_KEY,
+                    signer.address,
+                    mlDsa65.sign(messageHash, signer.secretKey),
+                ]),
+            );
+
+            return { signers: weightedSigners, signatures };
+        };
+
+        before(async () => {
+            const implementation = await deployMlDsaImplementation();
+            gateway = mlDsaGatewayFactory.attach(await deployProxy(implementation, setA));
+        });
+
+        it('should reject a short entry before the key is stored', async () => {
+            const messages = [message(30)];
+            const proof = await storedKeyProof(approveMessagesData(messages), setA, signersA.slice(0, 2));
+
+            await expectRevert(
+                (opts) => gateway.approveMessages(messages, proof, { ...gasOptions, ...opts }),
+                gateway,
+                'PublicKeyNotStored',
+                [sortBy(signersA.slice(0, 2), (signer) => signer.address.toLowerCase())[0].address],
+            );
+        });
+
+        it('should store the new signers keys after rotation, then accept proofs that only carry signatures', async () => {
+            const rotation = await mlDsaProof(gateway, rotateSignersData(setC), setA, signersA.slice(0, 2));
+            const publicKeys = sortBy(signersC, (signer) => signer.address.toLowerCase()).map((signer) =>
+                hexlify(signer.publicKey),
+            );
+
+            await expect(gateway.rotateSigners(setC, rotation, gasOptions))
+                .to.emit(gateway, 'SignersRotated')
+                .withArgs(2, keccak256(encodeWeightedSigners(setC)), encodeWeightedSigners(setC));
+
+            // the keys are stored once the new signers are rotated in
+            await gateway.storePublicKeys(setC, publicKeys, gasOptions).then((tx) => tx.wait());
+
+            for (const signer of signersC) {
+                expect(await gateway.publicKey(signer.address)).to.equal(hexlify(signer.publicKey));
+            }
+
+            const messages = [message(31)];
+            const proof = await storedKeyProof(approveMessagesData(messages), setC, signersC.slice(0, 2));
+            const inline = await mlDsaProof(gateway, approveMessagesData(messages), setC, signersC.slice(0, 2));
+
+            for (const entry of proof.signatures) expect(arrayify(entry).length).to.equal(1 + 20 + 3309);
+            const size = ({ signatures }) => signatures.reduce((sum, entry) => sum + arrayify(entry).length, 0);
+            expect(size(inline) - size(proof)).to.equal(2 * (1952 - 20));
+
+            const receipt = await (await gateway.approveMessages(messages, proof, gasOptions)).wait();
+            console.log(
+                `        approveMessages with 2 ML-DSA-65 signatures, keys stored: ${receipt.gasUsed.toString()} gas`,
+            );
+
+            expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+
+        it('should still accept entries that carry the public key', async () => {
+            const messages = [message(32)];
+            const proof = await mlDsaProof(gateway, approveMessagesData(messages), setC, signersC.slice(1, 3));
+
+            await gateway.approveMessages(messages, proof, gasOptions);
+
+            expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+
+        it('should reject a short entry with the signature of another signer', async () => {
+            const messages = [message(33)];
+            const [first, second] = sortBy(signersC.slice(0, 2), (signer) => signer.address.toLowerCase());
+            const proof = await storedKeyProof(approveMessagesData(messages), setC, [first, second]);
+            // put the second signer's address in front of the first signer's signature
+            proof.signatures[0] = hexConcat([
+                ALGORITHM_ML_DSA_65_STORED_KEY,
+                second.address,
+                arrayify(proof.signatures[0]).slice(21),
+            ]);
+
+            await expectRevert(
+                (opts) => gateway.approveMessages(messages, proof, { ...gasOptions, ...opts }),
+                gateway,
+                'InvalidMLDSA65Signature',
+            );
         });
     });
 

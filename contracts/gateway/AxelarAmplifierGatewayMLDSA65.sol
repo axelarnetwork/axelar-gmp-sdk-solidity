@@ -15,7 +15,10 @@ import { AxelarAmplifierGateway } from './AxelarAmplifierGateway.sol';
  * - or an algorithm byte followed by that algorithm's data. The byte uses the numbering of tofnd and ampd:
  *   - ALGORITHM_ECDSA = 0: the 65-byte ECDSA signature, 66 bytes in all;
  *   - ALGORITHM_ML_DSA_65 = 2: the public key (pkEncode, 1952 bytes) followed by the signature (3309 bytes),
- *     since a signer cannot be recovered from an ML-DSA-65 signature: 5262 bytes in all.
+ *     since a signer cannot be recovered from an ML-DSA-65 signature: 5262 bytes in all;
+ *   - ALGORITHM_ML_DSA_65 | STORED_PUBLIC_KEY_FLAG = 0x82: once the public key is stored by the gateway
+ *     (`storePublicKeys`, after the signers are rotated in), the 20-byte signer address followed by the signature:
+ *     3330 bytes in all.
  * The signer address of an ML-DSA-65 key is the last 20 bytes of keccak256 of its encoded public key.
  * The signed message is the 32-byte `messageHashToSign`, signed with pure ML-DSA and an empty context.
  * An algorithm added later must not give 65-byte entries, which are ECDSA.
@@ -75,23 +78,46 @@ contract AxelarAmplifierGatewayMLDSA65 is AxelarAmplifierGateway {
             return super._recoverSigner(messageHash, signature[1:]);
         }
 
-        if (algorithm == ALGORITHM_ML_DSA_65) return _recoverMlDsa65Signer(messageHash, signature[1:]);
+        if (algorithm == ALGORITHM_ML_DSA_65) {
+            if (signature.length != 1 + ML_DSA_65_PUBLIC_KEY_LEN + ML_DSA_65_SIGNATURE_LEN) {
+                revert InvalidSignatureEncoding();
+            }
+
+            (address signer, bytes memory publicKey, bytes calldata mlDsaSignature) = _inlinePublicKeySignature(
+                signature[1:],
+                ML_DSA_65_PUBLIC_KEY_LEN
+            );
+
+            return _verifyMlDsa65(messageHash, signer, publicKey, mlDsaSignature);
+        }
+
+        if (algorithm == ALGORITHM_ML_DSA_65 | STORED_PUBLIC_KEY_FLAG) {
+            if (signature.length != 1 + 20 + ML_DSA_65_SIGNATURE_LEN) revert InvalidSignatureEncoding();
+
+            (address signer, bytes memory publicKey, bytes calldata mlDsaSignature) = _storedPublicKeySignature(
+                signature[1:],
+                ML_DSA_65_PUBLIC_KEY_LEN
+            );
+
+            return _verifyMlDsa65(messageHash, signer, publicKey, mlDsaSignature);
+        }
 
         revert UnsupportedSignatureAlgorithm(algorithm);
     }
 
     /**
-     * @dev Verifies an ML-DSA-65 entry (after its algorithm byte): publicKey || signature
+     * @dev Verifies an ML-DSA-65 signature of `signer` with its public key, and returns the signer
      */
-    function _recoverMlDsa65Signer(bytes32 messageHash, bytes calldata data) internal view returns (address) {
-        if (data.length != ML_DSA_65_PUBLIC_KEY_LEN + ML_DSA_65_SIGNATURE_LEN) revert InvalidSignatureEncoding();
-
-        bytes calldata publicKey = data[:ML_DSA_65_PUBLIC_KEY_LEN];
-
-        if (!mlDsa65Verifier.verify(publicKey, abi.encodePacked(messageHash), data[ML_DSA_65_PUBLIC_KEY_LEN:])) {
+    function _verifyMlDsa65(
+        bytes32 messageHash,
+        address signer,
+        bytes memory publicKey,
+        bytes calldata signature
+    ) internal view returns (address) {
+        if (!mlDsa65Verifier.verify(publicKey, abi.encodePacked(messageHash), signature)) {
             revert InvalidMLDSA65Signature();
         }
 
-        return address(uint160(uint256(keccak256(publicKey))));
+        return signer;
     }
 }

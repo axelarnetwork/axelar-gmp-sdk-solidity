@@ -120,6 +120,27 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
     }
 
     /**
+     * @notice Stores public keys of a signer set that is still valid, the current one or a retained previous one, for
+     * signers whose public key cannot be recovered from their signatures. Called after a rotation (or for the initial
+     * signers), in as many transactions as the chain needs, before proofs refer to the keys instead of carrying them.
+     * Anyone may call this: a key is only ever stored under the signer address derived from it, and only for signers
+     * of that set.
+     * @param signers The signer set the keys belong to
+     * @param publicKeys The public keys to store, sorted by signer address
+     */
+    function storePublicKeys(WeightedSigners memory signers, bytes[] calldata publicKeys) external {
+        _storePublicKeys(signers, publicKeys);
+    }
+
+    /**
+     * @notice Returns the stored public key of a signer, empty if none is stored
+     * @param signer The signer address
+     */
+    function publicKey(address signer) external view returns (bytes memory) {
+        return _publicKey(signer);
+    }
+
+    /**
      * @notice Pauses or unpauses the gateway. Callable by the operator (emergency EOA)
      * or the owner (governance contract or EOA).
      * @dev Pause freezes `callContract` and gates `validateMessage` / `validateContractCall`

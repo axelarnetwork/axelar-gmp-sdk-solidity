@@ -35,6 +35,20 @@ interface IAxelarAmplifierGateway is IPausable, IBaseAmplifierGateway, IBaseWeig
     function rotateSigners(WeightedSigners memory newSigners, Proof calldata proof) external;
 
     /**
+     * @notice Stores public keys of signers that cannot be recovered from their signatures, for a signer set that is
+     * still valid (the current one or a retained previous one).
+     * @param  signers The signer set the keys belong to.
+     * @param  publicKeys The public keys to store, sorted by signer address.
+     */
+    function storePublicKeys(WeightedSigners memory signers, bytes[] calldata publicKeys) external;
+
+    /**
+     * @notice Returns the stored public key of a signer, empty if none is stored.
+     * @param  signer The signer address.
+     */
+    function publicKey(address signer) external view returns (bytes memory);
+
+    /**
      * @notice This function takes dataHash and proof and reverts if proof is invalid
      * @param dataHash The hash of the data being signed
      * @param proof The proof from Axelar signers

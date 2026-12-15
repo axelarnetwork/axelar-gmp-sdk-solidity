@@ -20,7 +20,15 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
         uint256 lastRotationTimestamp;
         mapping(uint256 => bytes32) signersHashByEpoch;
         mapping(bytes32 => uint256) epochBySignersHash;
+        mapping(address => address) publicKeyPointers;
     }
+
+    /// @dev Upper bound for a stored public key: the code of its data contract is `0x00 || publicKey` (EIP-170)
+    uint256 internal constant MAX_PUBLIC_KEY_LENGTH = 24575;
+
+    /// @dev Set in the algorithm byte of a proof entry that carries the signer address instead of its public key,
+    /// which the gateway stored before (see `_storePublicKeys` and `_storedPublicKeySignature`)
+    uint8 internal constant STORED_PUBLIC_KEY_FLAG = 0x80;
 
     /// @dev Previous signers retention. 0 means only the current signers are valid
     uint256 public immutable previousSignersRetention;
@@ -239,6 +247,147 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
      */
     function _recoverSigner(bytes32 messageHash, bytes calldata signature) internal view virtual returns (address) {
         return ECDSA.recover(messageHash, signature);
+    }
+
+    /**
+     * @notice Reads the data of a signature entry that carries the signer's public key: `publicKey || signature`.
+     * @dev For signers whose public key cannot be recovered from their signature. The signer address is
+     * `address(uint160(uint256(keccak256(publicKey))))`. The caller checks the entry's length for its scheme.
+     * @param data The signature entry data, e.g. what follows its algorithm byte
+     * @param publicKeyLength The public key length of the scheme
+     * @return signer The signer address
+     * @return publicKey The public key
+     * @return signature The signature
+     */
+    function _inlinePublicKeySignature(bytes calldata data, uint256 publicKeyLength)
+        internal
+        pure
+        returns (
+            address signer,
+            bytes memory publicKey,
+            bytes calldata signature
+        )
+    {
+        if (data.length < publicKeyLength) revert MalformedSignatures();
+
+        publicKey = data[:publicKeyLength];
+        signer = _publicKeyToSigner(publicKey);
+        signature = data[publicKeyLength:];
+    }
+
+    /**
+     * @notice Reads the data of a signature entry that refers to a stored public key: `signer || signature`, with
+     * the 20-byte signer address. The key was stored with `_storePublicKeys`, so it does not
+     * have to be sent with every proof.
+     * @dev The caller checks the entry's length for its scheme.
+     * @param data The signature entry data, e.g. what follows its algorithm byte
+     * @param publicKeyLength The public key length of the scheme, which the stored key must have
+     * @return signer The signer address
+     * @return publicKey The stored public key
+     * @return signature The signature
+     */
+    function _storedPublicKeySignature(bytes calldata data, uint256 publicKeyLength)
+        internal
+        view
+        returns (
+            address signer,
+            bytes memory publicKey,
+            bytes calldata signature
+        )
+    {
+        if (data.length < 20) revert MalformedSignatures();
+
+        signer = address(bytes20(data[:20]));
+        publicKey = _publicKey(signer);
+        if (publicKey.length != publicKeyLength) revert PublicKeyNotStored(signer);
+        signature = data[20:];
+    }
+
+    /**
+     * @notice Stores public keys of signers of a signer set that is still valid (the current one or a retained
+     * previous one), so that proofs can refer to them by signer address instead of carrying them.
+     * @dev Called after the set is rotated in (or for the initial signers), in as many transactions as the chain
+     * needs. Content addressed: a key is only ever stored under the signer address derived from it, and only for a
+     * signer of the set, so anyone may store keys. Storing a key that is already stored is a no-op. A key is kept as
+     * the code of a data contract (`0x00 || publicKey`).
+     * @param weightedSigners The signer set the keys belong to
+     * @param publicKeys The public keys, sorted by signer address
+     */
+    function _storePublicKeys(WeightedSigners memory weightedSigners, bytes[] calldata publicKeys) internal {
+        BaseWeightedMultisigStorage storage slot = _baseWeightedMultisigStorage();
+        uint256 signerEpoch = slot.epochBySignersHash[keccak256(abi.encode(weightedSigners))];
+
+        if (signerEpoch == 0 || slot.epoch - signerEpoch > previousSignersRetention) revert InvalidSigners();
+
+        WeightedSigner[] memory signers = weightedSigners.signers;
+        uint256 signersLength = signers.length;
+        uint256 keysLength = publicKeys.length;
+        uint256 signerIndex;
+
+        for (uint256 i; i < keysLength; ++i) {
+            bytes memory publicKey = publicKeys[i];
+            uint256 length = publicKey.length;
+            if (length == 0 || length > MAX_PUBLIC_KEY_LENGTH) revert InvalidPublicKeyLength();
+
+            address signer = _publicKeyToSigner(publicKey);
+
+            // signers are sorted, so look for the key's signer after the previous key's one
+            for (; signerIndex < signersLength && signers[signerIndex].signer < signer; ++signerIndex) {}
+
+            if (signerIndex == signersLength || signers[signerIndex].signer != signer)
+                revert PublicKeyNotASigner(signer);
+
+            ++signerIndex;
+
+            _storePublicKey(slot, signer, publicKey);
+        }
+    }
+
+    /**
+     * @notice Stores the public key of a signer, if not stored yet
+     */
+    function _storePublicKey(
+        BaseWeightedMultisigStorage storage slot,
+        address signer,
+        bytes memory publicKey
+    ) private {
+        if (slot.publicKeyPointers[signer] != address(0)) return;
+
+        // creation code that returns everything after itself as the runtime code (0x00 || publicKey):
+        // PUSH1 0x0B, MSIZE, DUP2, CODESIZE, SUB, DUP1, SWAP3, MSIZE, CODECOPY, RETURN
+        bytes memory creationCode = abi.encodePacked(hex'600B5981380380925939F3', hex'00', publicKey);
+        address pointer;
+        assembly {
+            pointer := create(0, add(creationCode, 32), mload(creationCode))
+        }
+        if (pointer == address(0)) revert PublicKeyStoreFailed();
+
+        slot.publicKeyPointers[signer] = pointer;
+        emit PublicKeyStored(signer);
+    }
+
+    /**
+     * @notice Returns the stored public key of a signer, empty if none is stored
+     */
+    function _publicKey(address signer) internal view returns (bytes memory publicKey) {
+        address pointer = _baseWeightedMultisigStorage().publicKeyPointers[signer];
+        if (pointer == address(0)) return publicKey;
+
+        assembly {
+            // skip the 0x00 prefix
+            let length := sub(extcodesize(pointer), 1)
+            publicKey := mload(0x40)
+            mstore(publicKey, length)
+            extcodecopy(pointer, add(publicKey, 0x20), 1, length)
+            mstore(0x40, and(add(add(publicKey, 0x3f), length), not(0x1f)))
+        }
+    }
+
+    /**
+     * @notice The signer address of a public key whose signer cannot be recovered from signatures
+     */
+    function _publicKeyToSigner(bytes memory publicKey) internal pure returns (address) {
+        return address(uint160(uint256(keccak256(publicKey))));
     }
 
     /**

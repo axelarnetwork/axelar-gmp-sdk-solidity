@@ -11,8 +11,13 @@ interface IBaseWeightedMultisig {
     error DuplicateSigners(bytes32 signersHash);
     error RedundantSignaturesProvided(uint256 required, uint256 provided);
     error InsufficientRotationDelay(uint256 minimumRotationDelay, uint256 lastRotationTimestamp, uint256 timeElapsed);
+    error InvalidPublicKeyLength();
+    error PublicKeyStoreFailed();
+    error PublicKeyNotStored(address signer);
+    error PublicKeyNotASigner(address signer);
 
     event SignersRotated(uint256 indexed epoch, bytes32 indexed signersHash, bytes signers);
+    event PublicKeyStored(address indexed signer);
 
     /**
      * @dev This function returns the old signers retention period

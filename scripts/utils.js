@@ -106,9 +106,6 @@ const getWeightedSignersProof = async (data, domainSeparator, weightedSigners, w
     return { signers: weightedSigners, signatures };
 };
 
-const encodeInterchainCallsBatch = (batchId, calls) =>
-    defaultAbiCoder.encode(['bytes32', 'tuple(string, address, address, bytes, uint256)[]'], [batchId, calls]);
-
 /**
  * Convert object to solidity tuple type
  * @param {*} obj
@@ -132,7 +129,6 @@ module.exports = {
     getAddresses,
     getWeightedSignersSet,
     getWeightedSignersProof,
-    encodeInterchainCallsBatch,
     encodeWeightedSigners,
     encodeMessageHash,
     solidityObjectToTuple,

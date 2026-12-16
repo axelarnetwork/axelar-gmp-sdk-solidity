@@ -195,7 +195,22 @@ abstract contract BaseAmplifierGateway is Pausable, IBaseAmplifierGateway {
         string calldata sourceAddress,
         bytes32 payloadHash
     ) internal returns (bool valid) {
-        bytes32 messageHash = _messageHash(commandId, sourceChain, sourceAddress, msg.sender, payloadHash);
+        valid = _validateMessage(commandId, sourceChain, sourceAddress, msg.sender, payloadHash);
+    }
+
+    /**
+     * @dev Same as `_validateMessage` above, for a message to `contractAddress` instead of the caller, e.g. a message
+     * to the gateway itself.
+     * @return valid True if message is valid
+     */
+    function _validateMessage(
+        bytes32 commandId,
+        string calldata sourceChain,
+        string calldata sourceAddress,
+        address contractAddress,
+        bytes32 payloadHash
+    ) internal returns (bool valid) {
+        bytes32 messageHash = _messageHash(commandId, sourceChain, sourceAddress, contractAddress, payloadHash);
         valid = _baseAmplifierGatewayStorage().messages[commandId] == messageHash;
 
         if (valid) {

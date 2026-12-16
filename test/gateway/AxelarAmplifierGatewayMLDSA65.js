@@ -317,7 +317,7 @@ describe('AxelarAmplifierGatewayMLDSA65', () => {
                 .withArgs(2, keccak256(encodeWeightedSigners(setC)), encodeWeightedSigners(setC));
 
             // the keys are stored once the new signers are rotated in
-            await gateway.storePublicKeys(setC, publicKeys, gasOptions).then((tx) => tx.wait());
+            await gateway.storePublicKeys(publicKeys, gasOptions).then((tx) => tx.wait());
 
             for (const signer of signersC) {
                 expect(await gateway.publicKey(signer.address)).to.equal(hexlify(signer.publicKey));

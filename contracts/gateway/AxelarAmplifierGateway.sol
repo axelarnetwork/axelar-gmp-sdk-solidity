@@ -26,6 +26,9 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
 
     struct AxelarAmplifierGatewayStorage {
         address operator;
+        // appended: keccak256(abi.encode(sourceChain, sourceAddress)) of the Axelar contract that announces signer
+        // public keys in messages to this gateway (see `execute`)
+        bytes32 publicKeySourceHash;
     }
 
     /**
@@ -120,16 +123,59 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
     }
 
     /**
-     * @notice Stores public keys of a signer set that is still valid, the current one or a retained previous one, for
-     * signers whose public key cannot be recovered from their signatures. Called after a rotation (or for the initial
-     * signers), in as many transactions as the chain needs, before proofs refer to the keys instead of carrying them.
-     * Anyone may call this: a key is only ever stored under the signer address derived from it, and only for signers
-     * of that set.
-     * @param signers The signer set the keys belong to
-     * @param publicKeys The public keys to store, sorted by signer address
+     * @notice Stores the public key of a signer, announced by Axelar in a message to this gateway.
+     * @dev When a verifier registers a public key of a type whose keys gateways store, Axelar sends the key in a
+     * message from the configured source (see `setPublicKeySource`) to this gateway. It is approved like any other
+     * message and relayed to this function, the standard `execute` of an Axelar executable. The payload is the public
+     * key; it is stored under the signer address derived from it, so proofs can refer to the signer by address.
+     * @param commandId The commandId of the message
+     * @param sourceChain The source chain of the message
+     * @param sourceAddress The source address of the message
+     * @param payload The public key
      */
-    function storePublicKeys(WeightedSigners memory signers, bytes[] calldata publicKeys) external {
-        _storePublicKeys(signers, publicKeys);
+    function execute(
+        bytes32 commandId,
+        string calldata sourceChain,
+        string calldata sourceAddress,
+        bytes calldata payload
+    ) external whenNotPausedExceptForBypass {
+        bytes32 sourceHash = _axelarAmplifierGatewayStorage().publicKeySourceHash;
+        if (sourceHash == bytes32(0) || keccak256(abi.encode(sourceChain, sourceAddress)) != sourceHash)
+            revert InvalidPublicKeySource();
+
+        if (!_validateMessage(commandId, sourceChain, sourceAddress, address(this), keccak256(payload)))
+            revert NotApprovedByGateway();
+
+        _storePublicKey(payload);
+    }
+
+    /**
+     * @notice Sets the Axelar contract whose messages to this gateway announce signer public keys (see `execute`).
+     * @param sourceChain The source chain, e.g. `axelar`
+     * @param sourceAddress The address of the announcing contract on the source chain
+     */
+    function setPublicKeySource(string calldata sourceChain, string calldata sourceAddress) external onlyOwner {
+        _axelarAmplifierGatewayStorage().publicKeySourceHash = keccak256(abi.encode(sourceChain, sourceAddress));
+
+        emit PublicKeySourceSet(sourceChain, sourceAddress);
+    }
+
+    /**
+     * @notice Returns keccak256(abi.encode(sourceChain, sourceAddress)) of the public key source, see
+     * `setPublicKeySource`
+     */
+    function publicKeySourceHash() external view returns (bytes32) {
+        return _axelarAmplifierGatewayStorage().publicKeySourceHash;
+    }
+
+    /**
+     * @notice Stores public keys directly, e.g. those of signers that registered their key before this gateway listened
+     * to the public key source. Keys are content addressed: each is only ever stored under the signer address derived
+     * from it.
+     * @param publicKeys The public keys to store
+     */
+    function storePublicKeys(bytes[] calldata publicKeys) external onlyOperatorOrOwner {
+        _storePublicKeys(publicKeys);
     }
 
     /**

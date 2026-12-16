@@ -14,7 +14,6 @@ interface IBaseWeightedMultisig {
     error InvalidPublicKeyLength();
     error PublicKeyStoreFailed();
     error PublicKeyNotStored(address signer);
-    error PublicKeyNotASigner(address signer);
 
     event SignersRotated(uint256 indexed epoch, bytes32 indexed signersHash, bytes signers);
     event PublicKeyStored(address indexed signer);

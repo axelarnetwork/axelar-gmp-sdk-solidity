@@ -113,10 +113,10 @@ describe('AxelarAmplifierGateway stored public keys', () => {
             gateway = await deploy(realFactory);
         });
 
-        it('should store keys of signers of the current set, for anyone', async () => {
+        it('should store keys under the signer address derived from them, for the operator', async () => {
             const keys = wallets.slice(0, 2).map(mockPublicKey);
 
-            await expect(gateway.connect(user).storePublicKeys(weightedSigners, keys))
+            await expect(gateway.connect(operator).storePublicKeys(keys))
                 .to.emit(gateway, 'PublicKeyStored')
                 .withArgs(wallets[0].address)
                 .and.to.emit(gateway, 'PublicKeyStored')
@@ -128,113 +128,149 @@ describe('AxelarAmplifierGateway stored public keys', () => {
             expect(await gateway.publicKey(wallets[2].address)).to.equal('0x');
         });
 
+        it('should store a key that is not of a signer yet, under its own address', async () => {
+            const outsider = ethers.Wallet.createRandom();
+
+            await expect(gateway.connect(operator).storePublicKeys([mockPublicKey(outsider)]))
+                .to.emit(gateway, 'PublicKeyStored')
+                .withArgs(outsider.address);
+            expect(await gateway.publicKey(outsider.address)).to.equal(mockPublicKey(outsider));
+        });
+
         it('should store a key only once', async () => {
             const key = mockPublicKey(wallets[0]);
-            await gateway.storePublicKeys(weightedSigners, [key]).then((tx) => tx.wait());
+            await gateway.storePublicKeys([key]).then((tx) => tx.wait());
 
-            await expect(gateway.storePublicKeys(weightedSigners, [key])).to.not.emit(gateway, 'PublicKeyStored');
+            await expect(gateway.storePublicKeys([key, key])).to.not.emit(gateway, 'PublicKeyStored');
             expect(await gateway.publicKey(wallets[0].address)).to.equal(key);
         });
 
-        it('should reject a key that is not of a signer of the set', async () => {
-            const outsider = ethers.Wallet.createRandom();
-
-            await expectRevert(
-                (gasOptions) => gateway.storePublicKeys(weightedSigners, [mockPublicKey(outsider)], gasOptions),
-                gateway,
-                'PublicKeyNotASigner',
-                [outsider.address],
-            );
-        });
-
-        it('should reject keys that are not sorted by signer address', async () => {
-            const keys = [mockPublicKey(wallets[1]), mockPublicKey(wallets[0])];
-
-            await expectRevert(
-                (gasOptions) => gateway.storePublicKeys(weightedSigners, keys, gasOptions),
-                gateway,
-                'PublicKeyNotASigner',
-                [wallets[0].address],
-            );
-        });
-
-        it('should reject keys for a signer set that is not valid', async () => {
-            const unknownSigners = { ...weightedSigners, nonce: id('unknown') };
-
-            await expectRevert(
-                (gasOptions) => gateway.storePublicKeys(unknownSigners, [mockPublicKey(wallets[0])], gasOptions),
-                gateway,
-                'InvalidSigners',
-            );
-        });
-
-        it('should store keys of a retained previous signer set', async () => {
-            const newSigners = { ...weightedSigners, nonce: id('1') };
-            const proof = await proofWith(gateway, weightedSigners, rotateData(newSigners), wallets.slice(0, 3), [
-                'ecdsa',
-                'ecdsa',
-                'ecdsa',
-            ]);
-            await gateway.rotateSigners(newSigners, proof).then((tx) => tx.wait());
-
-            await expect(gateway.storePublicKeys(weightedSigners, [mockPublicKey(wallets[3])]))
-                .to.emit(gateway, 'PublicKeyStored')
-                .withArgs(wallets[3].address);
+        it('should store a key of the maximum length', async () => {
+            const key = hexConcat([keccak256('0x01'), '0x' + 'ab'.repeat(24575 - 32)]);
+            await gateway.storePublicKeys([key], { gasLimit: 10000000 }).then((tx) => tx.wait());
+            expect(await gateway.publicKey(signerOfKey(key))).to.equal(key);
         });
 
         it('should reject empty and oversized keys', async () => {
             await expectRevert(
-                (gasOptions) => gateway.storePublicKeys(weightedSigners, ['0x'], gasOptions),
+                (gasOptions) => gateway.storePublicKeys(['0x'], gasOptions),
                 gateway,
                 'InvalidPublicKeyLength',
             );
             await expectRevert(
                 (gasOptions) =>
-                    gateway.storePublicKeys(
-                        weightedSigners,
-                        ['0x' + 'ab'.repeat(24576)],
-                        gasOptions || { gasLimit: 5000000 },
-                    ),
+                    gateway.storePublicKeys(['0x' + 'ab'.repeat(24576)], gasOptions || { gasLimit: 5000000 }),
                 gateway,
                 'InvalidPublicKeyLength',
             );
         });
     });
 
-    describe('storing keys after a rotation', () => {
+    describe('keys announced by Axelar in messages', () => {
+        const SOURCE_CHAIN = 'axelar';
+        const SOURCE_ADDRESS = 'axelar1multisigcontractaddress';
         let gateway;
-        let newSigners;
+        let messageNonce = 0;
 
-        beforeEach(async () => {
-            gateway = await deploy(realFactory);
-            newSigners = { ...weightedSigners, nonce: id('1') };
-        });
-
-        it('should reject keys of a signer set before it is rotated in', async () => {
-            await expectRevert(
-                (gasOptions) => gateway.storePublicKeys(newSigners, [mockPublicKey(wallets[0])], gasOptions),
-                gateway,
-                'InvalidSigners',
-            );
-        });
-
-        it('should store keys of the new signers once rotated in, in several transactions', async () => {
-            const proof = await proofWith(gateway, weightedSigners, rotateData(newSigners), wallets.slice(0, 3), [
+        // approves a message from the key source to the gateway itself carrying `key`, returns its commandId
+        const approveKeyMessage = async (key, sourceChain = SOURCE_CHAIN, sourceAddress = SOURCE_ADDRESS) => {
+            const message = {
+                sourceChain,
+                messageId: `key-${messageNonce++}`,
+                sourceAddress,
+                contractAddress: gateway.address,
+                payloadHash: keccak256(key),
+            };
+            const proof = await proofWith(gateway, weightedSigners, approveData([message]), wallets.slice(0, 3), [
                 'ecdsa',
                 'ecdsa',
                 'ecdsa',
             ]);
-            await gateway.rotateSigners(newSigners, proof).then((tx) => tx.wait());
+            await gateway.approveMessages([message], proof).then((tx) => tx.wait());
 
-            const keys = wallets.map(mockPublicKey);
-            await gateway.storePublicKeys(newSigners, keys.slice(0, 2)).then((tx) => tx.wait());
-            await expect(gateway.storePublicKeys(newSigners, keys.slice(2)))
+            return gateway.messageToCommandId(sourceChain, message.messageId);
+        };
+
+        beforeEach(async () => {
+            gateway = await deploy(realFactory);
+            await gateway.setPublicKeySource(SOURCE_CHAIN, SOURCE_ADDRESS).then((tx) => tx.wait());
+        });
+
+        it('should let only the owner set the key source', async () => {
+            expect(await gateway.publicKeySourceHash()).to.equal(
+                keccak256(defaultAbiCoder.encode(['string', 'string'], [SOURCE_CHAIN, SOURCE_ADDRESS])),
+            );
+            await expectRevert(
+                (gasOptions) => gateway.connect(user).setPublicKeySource(SOURCE_CHAIN, 'other', gasOptions),
+                gateway,
+                'NotOwner',
+            );
+        });
+
+        it('should store a key from an approved message of the key source, for any relayer', async () => {
+            const key = mockPublicKey(wallets[0]);
+            const commandId = await approveKeyMessage(key);
+
+            await expect(gateway.connect(user).execute(commandId, SOURCE_CHAIN, SOURCE_ADDRESS, key))
                 .to.emit(gateway, 'PublicKeyStored')
-                .withArgs(wallets[4].address);
+                .withArgs(wallets[0].address)
+                .and.to.emit(gateway, 'MessageExecuted')
+                .withArgs(commandId);
+            expect(await gateway.publicKey(wallets[0].address)).to.equal(key);
+        });
 
-            for (const wallet of wallets) {
-                expect(await gateway.publicKey(wallet.address)).to.equal(mockPublicKey(wallet));
-            }
+        it('should not execute the same message twice', async () => {
+            const key = mockPublicKey(wallets[0]);
+            const commandId = await approveKeyMessage(key);
+            await gateway.execute(commandId, SOURCE_CHAIN, SOURCE_ADDRESS, key).then((tx) => tx.wait());
+
+            await expectRevert(
+                (gasOptions) => gateway.execute(commandId, SOURCE_CHAIN, SOURCE_ADDRESS, key, gasOptions),
+                gateway,
+                'NotApprovedByGateway',
+            );
+        });
+
+        it('should reject a key that was not in the approved message', async () => {
+            const commandId = await approveKeyMessage(mockPublicKey(wallets[0]));
+
+            await expectRevert(
+                (gasOptions) =>
+                    gateway.execute(commandId, SOURCE_CHAIN, SOURCE_ADDRESS, mockPublicKey(wallets[1]), gasOptions),
+                gateway,
+                'NotApprovedByGateway',
+            );
+        });
+
+        it('should reject messages from another source', async () => {
+            const key = mockPublicKey(wallets[0]);
+            const commandId = await approveKeyMessage(key, SOURCE_CHAIN, 'axelar1someoneelse');
+
+            await expectRevert(
+                (gasOptions) => gateway.execute(commandId, SOURCE_CHAIN, 'axelar1someoneelse', key, gasOptions),
+                gateway,
+                'InvalidPublicKeySource',
+            );
+        });
+
+        it('should reject all messages while no key source is set', async () => {
+            const unset = await deploy(realFactory);
+            const key = mockPublicKey(wallets[0]);
+
+            await expectRevert(
+                (gasOptions) => unset.execute(id('any'), SOURCE_CHAIN, SOURCE_ADDRESS, key, gasOptions),
+                unset,
+                'InvalidPublicKeySource',
+            );
+        });
+
+        it('should let only the operator or the owner store keys directly', async () => {
+            await expectRevert(
+                (gasOptions) => gateway.connect(user).storePublicKeys([mockPublicKey(wallets[0])], gasOptions),
+                gateway,
+                'InvalidSender',
+                [user.address],
+            );
         });
     });
 
@@ -246,7 +282,7 @@ describe('AxelarAmplifierGateway stored public keys', () => {
         });
 
         it('should accept ECDSA, inline-key and stored-key entries in one proof', async () => {
-            await gateway.storePublicKeys(weightedSigners, [mockPublicKey(wallets[2])]).then((tx) => tx.wait());
+            await gateway.storePublicKeys([mockPublicKey(wallets[2])]).then((tx) => tx.wait());
             const msgs = messages(1);
             const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
                 'ecdsa',
@@ -260,15 +296,16 @@ describe('AxelarAmplifierGateway stored public keys', () => {
             await expect(gateway.approveMessages(msgs, proof)).to.emit(gateway, 'MessageApproved');
         });
 
-        it('should accept proofs using the keys stored after a rotation', async () => {
+        it('should accept proofs of new signers whose keys were stored before their rotation', async () => {
             const newSigners = { ...weightedSigners, nonce: id('1') };
             let proof = await proofWith(gateway, weightedSigners, rotateData(newSigners), wallets.slice(0, 3), [
                 'inline',
                 'inline',
                 'inline',
             ]);
+            // keys are stored as the verifiers register them, before they are in a signer set
+            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
             await gateway.rotateSigners(newSigners, proof).then((tx) => tx.wait());
-            await gateway.storePublicKeys(newSigners, wallets.map(mockPublicKey)).then((tx) => tx.wait());
 
             const msgs = messages(2);
             proof = await proofWith(gateway, newSigners, approveData(msgs), wallets.slice(2, 5), [
@@ -282,7 +319,7 @@ describe('AxelarAmplifierGateway stored public keys', () => {
         });
 
         it('should make stored-key proofs cheaper in calldata than inline-key proofs', async () => {
-            await gateway.storePublicKeys(weightedSigners, wallets.map(mockPublicKey)).then((tx) => tx.wait());
+            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
             const data = approveData(messages(1));
             const inline = await proofWith(gateway, weightedSigners, data, wallets.slice(0, 3), [
                 'inline',
@@ -316,7 +353,7 @@ describe('AxelarAmplifierGateway stored public keys', () => {
         });
 
         it('should reject a stored-key entry with a signature of another signer', async () => {
-            await gateway.storePublicKeys(weightedSigners, wallets.map(mockPublicKey)).then((tx) => tx.wait());
+            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
             const msgs = messages(1);
             const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
                 'ecdsa',
@@ -375,7 +412,7 @@ describe('AxelarAmplifierGateway stored public keys', () => {
     describe('default gateway', () => {
         it('should still only accept 65-byte ECDSA entries', async () => {
             const gateway = await deploy(realFactory);
-            await gateway.storePublicKeys(weightedSigners, wallets.map(mockPublicKey)).then((tx) => tx.wait());
+            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
             const msgs = messages(1);
             const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
                 'ecdsa',

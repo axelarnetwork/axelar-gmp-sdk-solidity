@@ -17,7 +17,7 @@ import { AxelarAmplifierGateway } from './AxelarAmplifierGateway.sol';
  *   - ALGORITHM_ML_DSA_65 = 2: the public key (pkEncode, 1952 bytes) followed by the signature (3309 bytes),
  *     since a signer cannot be recovered from an ML-DSA-65 signature: 5262 bytes in all;
  *   - ALGORITHM_ML_DSA_65 | STORED_PUBLIC_KEY_FLAG = 0x82: once the public key is stored by the gateway
- *     (`storePublicKeys`, after the signers are rotated in), the 20-byte signer address followed by the signature:
+ *     (announced by Axelar in a message, see `execute`), the 20-byte signer address followed by the signature:
  *     3330 bytes in all.
  * The signer address of an ML-DSA-65 key is the last 20 bytes of keccak256 of its encoded public key.
  * The signed message is the 32-byte `messageHashToSign`, signed with pure ML-DSA and an empty context.

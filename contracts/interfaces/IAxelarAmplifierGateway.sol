@@ -17,8 +17,11 @@ import { Message } from '../types/AmplifierGatewayTypes.sol';
 interface IAxelarAmplifierGateway is IPausable, IBaseAmplifierGateway, IBaseWeightedMultisig, IUpgradable {
     error NotLatestSigners();
     error InvalidSender(address sender);
+    error InvalidPublicKeySource();
+    error NotApprovedByGateway();
 
     event OperatorshipTransferred(address newOperator);
+    event PublicKeySourceSet(string sourceChain, string sourceAddress);
 
     /**
      * @notice Approves an array of messages, signed by the Axelar signers.
@@ -35,12 +38,36 @@ interface IAxelarAmplifierGateway is IPausable, IBaseAmplifierGateway, IBaseWeig
     function rotateSigners(WeightedSigners memory newSigners, Proof calldata proof) external;
 
     /**
-     * @notice Stores public keys of signers that cannot be recovered from their signatures, for a signer set that is
-     * still valid (the current one or a retained previous one).
-     * @param  signers The signer set the keys belong to.
-     * @param  publicKeys The public keys to store, sorted by signer address.
+     * @notice Stores the public key of a signer, announced by Axelar in a message to this gateway.
+     * @param  commandId The commandId of the message.
+     * @param  sourceChain The source chain of the message.
+     * @param  sourceAddress The source address of the message.
+     * @param  payload The public key.
      */
-    function storePublicKeys(WeightedSigners memory signers, bytes[] calldata publicKeys) external;
+    function execute(
+        bytes32 commandId,
+        string calldata sourceChain,
+        string calldata sourceAddress,
+        bytes calldata payload
+    ) external;
+
+    /**
+     * @notice Sets the Axelar contract whose messages announce signer public keys. Only the owner.
+     * @param  sourceChain The source chain.
+     * @param  sourceAddress The source address.
+     */
+    function setPublicKeySource(string calldata sourceChain, string calldata sourceAddress) external;
+
+    /**
+     * @notice Returns keccak256(abi.encode(sourceChain, sourceAddress)) of the public key source.
+     */
+    function publicKeySourceHash() external view returns (bytes32);
+
+    /**
+     * @notice Stores public keys directly. Only the operator or the owner.
+     * @param  publicKeys The public keys to store.
+     */
+    function storePublicKeys(bytes[] calldata publicKeys) external;
 
     /**
      * @notice Returns the stored public key of a signer, empty if none is stored.

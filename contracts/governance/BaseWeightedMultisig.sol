@@ -304,43 +304,36 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     }
 
     /**
-     * @notice Stores public keys of signers of a signer set that is still valid (the current one or a retained
-     * previous one), so that proofs can refer to them by signer address instead of carrying them.
-     * @dev Called after the set is rotated in (or for the initial signers), in as many transactions as the chain
-     * needs. Content addressed: a key is only ever stored under the signer address derived from it, and only for a
-     * signer of the set, so anyone may store keys. Storing a key that is already stored is a no-op. A key is kept as
-     * the code of a data contract (`0x00 || publicKey`).
-     * @param weightedSigners The signer set the keys belong to
-     * @param publicKeys The public keys, sorted by signer address
+     * @notice Stores public keys, so that proofs can refer to their signers by address instead of carrying the keys.
+     * @dev Keys can be stored at any time, e.g. as soon as a verifier registers its key, before it is in a signer set.
+     * A key is content addressed: it is only ever stored under the signer address derived from it, so a key can't take
+     * another signer's place, and a key whose address is in no signer set is never used. Nothing iterates over stored
+     * keys. Storing a key that is already stored is a no-op. A key is kept as the code of a data contract
+     * (`0x00 || publicKey`). The contract that inherits this decides who may store keys.
+     * @param publicKeys The public keys
      */
-    function _storePublicKeys(WeightedSigners memory weightedSigners, bytes[] calldata publicKeys) internal {
+    function _storePublicKeys(bytes[] calldata publicKeys) internal {
         BaseWeightedMultisigStorage storage slot = _baseWeightedMultisigStorage();
-        uint256 signerEpoch = slot.epochBySignersHash[keccak256(abi.encode(weightedSigners))];
-
-        if (signerEpoch == 0 || slot.epoch - signerEpoch > previousSignersRetention) revert InvalidSigners();
-
-        WeightedSigner[] memory signers = weightedSigners.signers;
-        uint256 signersLength = signers.length;
         uint256 keysLength = publicKeys.length;
-        uint256 signerIndex;
 
         for (uint256 i; i < keysLength; ++i) {
-            bytes memory publicKey = publicKeys[i];
-            uint256 length = publicKey.length;
-            if (length == 0 || length > MAX_PUBLIC_KEY_LENGTH) revert InvalidPublicKeyLength();
-
-            address signer = _publicKeyToSigner(publicKey);
-
-            // signers are sorted, so look for the key's signer after the previous key's one
-            for (; signerIndex < signersLength && signers[signerIndex].signer < signer; ++signerIndex) {}
-
-            if (signerIndex == signersLength || signers[signerIndex].signer != signer)
-                revert PublicKeyNotASigner(signer);
-
-            ++signerIndex;
-
-            _storePublicKey(slot, signer, publicKey);
+            _storePublicKey(slot, publicKeys[i]);
         }
+    }
+
+    /**
+     * @notice Stores one public key, see `_storePublicKeys`
+     * @param publicKey The public key
+     */
+    function _storePublicKey(bytes memory publicKey) internal {
+        _storePublicKey(_baseWeightedMultisigStorage(), publicKey);
+    }
+
+    function _storePublicKey(BaseWeightedMultisigStorage storage slot, bytes memory publicKey) private {
+        uint256 length = publicKey.length;
+        if (length == 0 || length > MAX_PUBLIC_KEY_LENGTH) revert InvalidPublicKeyLength();
+
+        _storePublicKey(slot, _publicKeyToSigner(publicKey), publicKey);
     }
 
     /**

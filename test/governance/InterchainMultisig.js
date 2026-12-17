@@ -14,6 +14,8 @@ describe('InterchainMultisig', () => {
     const nativeValue = 100;
     const domainSeparator = formatBytes32String('0x');
 
+    let signatureVerifier;
+
     let wallets;
     let owner;
     let signers;
@@ -51,11 +53,18 @@ describe('InterchainMultisig', () => {
             nonce: formatBytes32String('0'),
         };
 
+        signatureVerifier = await (await ethers.getContractFactory('DefaultSignatureVerifier', owner)).deploy();
+        await signatureVerifier.deployTransaction.wait(network.config.confirmations);
         interchainMultisigFactory = await ethers.getContractFactory('InterchainMultisig', owner);
         targetFactory = await ethers.getContractFactory('Target', owner);
 
         // new multisig and target contracts for each test
-        interchainMultisig = await interchainMultisigFactory.deploy('Ethereum', domainSeparator, weightedSigners);
+        interchainMultisig = await interchainMultisigFactory.deploy(
+            'Ethereum',
+            domainSeparator,
+            weightedSigners,
+            signatureVerifier.address,
+        );
         await interchainMultisig.deployTransaction.wait(network.config.confirmations);
 
         targetContract = await targetFactory.deploy().then((d) => d.deployed());
@@ -66,12 +75,19 @@ describe('InterchainMultisig', () => {
     it('should validate storage constants', async () => {
         const testMultisigFactory = await ethers.getContractFactory('TestInterchainMultisig', owner);
 
-        await testMultisigFactory.deploy('Ethereum', domainSeparator, weightedSigners);
+        await testMultisigFactory.deploy('Ethereum', domainSeparator, weightedSigners, signatureVerifier.address);
     });
 
     it('should revert on invalid chain name', async () => {
         await expectRevert(
-            async (gasOptions) => interchainMultisigFactory.deploy('', domainSeparator, weightedSigners, gasOptions),
+            async (gasOptions) =>
+                interchainMultisigFactory.deploy(
+                    '',
+                    domainSeparator,
+                    weightedSigners,
+                    signatureVerifier.address,
+                    gasOptions,
+                ),
             interchainMultisigFactory,
             'InvalidChainName',
         );

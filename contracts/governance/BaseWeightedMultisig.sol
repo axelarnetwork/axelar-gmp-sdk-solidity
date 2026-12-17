@@ -3,12 +3,15 @@
 pragma solidity ^0.8.0;
 
 import { IBaseWeightedMultisig } from '../interfaces/IBaseWeightedMultisig.sol';
-import { ECDSA } from '../libs/ECDSA.sol';
+import { ISignatureVerifier } from '../interfaces/ISignatureVerifier.sol';
 import { WeightedSigner, WeightedSigners, Proof } from '../types/WeightedMultisigTypes.sol';
 
 /**
     @title BaseWeightedMultisig Contract
-    @notice Base contract to build a weighted multisig verification
+    @notice Base contract to build a weighted multisig verification. The signatures of a proof are verified by a separate
+    signature verifier (`ISignatureVerifier`), set in the constructor, which holds the signature algorithms the chain
+    accepts (see `signature-verifiers/`): this contract holds no code of any signature algorithm. It also stores signer
+    public keys, which the verifier reads for the entries that refer to a stored key (`publicKey`).
 */
 abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     // keccak256('BaseWeightedMultisig.Slot') - 1;
@@ -26,10 +29,6 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     /// @dev Upper bound for a stored public key: the code of its data contract is `0x00 || publicKey` (EIP-170)
     uint256 internal constant MAX_PUBLIC_KEY_LENGTH = 24575;
 
-    /// @dev Set in the algorithm byte of a proof entry that carries the signer address instead of its public key,
-    /// which the gateway stored before (see `_storePublicKeys` and `_storedPublicKeySignature`)
-    uint8 internal constant STORED_PUBLIC_KEY_FLAG = 0x80;
-
     /// @dev Previous signers retention. 0 means only the current signers are valid
     uint256 public immutable previousSignersRetention;
 
@@ -39,26 +38,49 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     /// @dev The minimum delay required between rotations
     uint256 public immutable minimumRotationDelay;
 
+    /// @dev The contract that verifies the signatures of the signers
+    ISignatureVerifier internal immutable signatureVerifierContract;
+
     /**
      * @dev Initializes the contract.
      * @dev Ownership of this contract should be transferred to the Gateway contract after deployment.
      * @param previousSignersRetention_ The number of previous signers to retain
      * @param domainSeparator_ The domain separator for the signer proof
      * @param minimumRotationDelay_ The minimum delay required between rotations
+     * @param signatureVerifier_ The contract that verifies the signatures of the signers
      */
     constructor(
         uint256 previousSignersRetention_,
         bytes32 domainSeparator_,
-        uint256 minimumRotationDelay_
+        uint256 minimumRotationDelay_,
+        address signatureVerifier_
     ) {
+        if (signatureVerifier_.code.length == 0) revert InvalidSignatureVerifier();
+
         previousSignersRetention = previousSignersRetention_;
         domainSeparator = domainSeparator_;
         minimumRotationDelay = minimumRotationDelay_;
+        signatureVerifierContract = ISignatureVerifier(signatureVerifier_);
     }
 
     /**********************\
     |* External Functions *|
     \**********************/
+
+    /**
+     * @notice Returns the contract that verifies the signatures of the signers
+     */
+    function signatureVerifier() external view returns (address) {
+        return address(signatureVerifierContract);
+    }
+
+    /**
+     * @notice Returns the stored public key of a signer, empty if none is stored
+     * @param signer The signer address
+     */
+    function publicKey(address signer) external view returns (bytes memory) {
+        return _publicKey(signer);
+    }
 
     /**
      * @notice This function returns the current signers epoch
@@ -204,12 +226,13 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
         uint256 signaturesLength = signatures.length;
         uint256 signerIndex;
         uint256 totalWeight;
+        address[] memory recoveredSigners = _recoverSigners(messageHash, signatures);
 
         // looking for signers within signers
         // this requires both signers and signatures to be sorted
         // having it sorted allows us to avoid the full inner loop to find a match
         for (uint256 i; i < signaturesLength; ++i) {
-            address recoveredSigner = _recoverSigner(messageHash, signatures[i]);
+            address recoveredSigner = recoveredSigners[i];
 
             // looping through remaining signers to find a match
             for (; signerIndex < signersLength && recoveredSigner != signers[signerIndex].signer; ++signerIndex) {}
@@ -237,70 +260,15 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     }
 
     /**
-     * @notice Returns the signer of a signature over messageHash, to match against the signer addresses
-     * @dev The default is ECDSA: the address of the key that signed. Derived contracts can override this
-     *      to support other signature schemes. An invalid signature must revert or return an address
-     *      that is not a signer.
+     * @notice Returns the signers of the signatures over messageHash, in their order, to match against the signer
+     * addresses: the signature verifier verifies them, in one call for the whole proof, and reverts for a signature
+     * that does not verify
      * @param messageHash The hash of the message that was signed
-     * @param signature The signature
-     * @return The signer address
+     * @param signatures The signatures
+     * @return The signer address of each signature
      */
-    function _recoverSigner(bytes32 messageHash, bytes calldata signature) internal view virtual returns (address) {
-        return ECDSA.recover(messageHash, signature);
-    }
-
-    /**
-     * @notice Reads the data of a signature entry that carries the signer's public key: `publicKey || signature`.
-     * @dev For signers whose public key cannot be recovered from their signature. The signer address is
-     * `address(uint160(uint256(keccak256(publicKey))))`. The caller checks the entry's length for its scheme.
-     * @param data The signature entry data, e.g. what follows its algorithm byte
-     * @param publicKeyLength The public key length of the scheme
-     * @return signer The signer address
-     * @return publicKey The public key
-     * @return signature The signature
-     */
-    function _inlinePublicKeySignature(bytes calldata data, uint256 publicKeyLength)
-        internal
-        pure
-        returns (
-            address signer,
-            bytes memory publicKey,
-            bytes calldata signature
-        )
-    {
-        if (data.length < publicKeyLength) revert MalformedSignatures();
-
-        publicKey = data[:publicKeyLength];
-        signer = _publicKeyToSigner(publicKey);
-        signature = data[publicKeyLength:];
-    }
-
-    /**
-     * @notice Reads the data of a signature entry that refers to a stored public key: `signer || signature`, with
-     * the 20-byte signer address. The key was stored with `_storePublicKeys`, so it does not
-     * have to be sent with every proof.
-     * @dev The caller checks the entry's length for its scheme.
-     * @param data The signature entry data, e.g. what follows its algorithm byte
-     * @param publicKeyLength The public key length of the scheme, which the stored key must have
-     * @return signer The signer address
-     * @return publicKey The stored public key
-     * @return signature The signature
-     */
-    function _storedPublicKeySignature(bytes calldata data, uint256 publicKeyLength)
-        internal
-        view
-        returns (
-            address signer,
-            bytes memory publicKey,
-            bytes calldata signature
-        )
-    {
-        if (data.length < 20) revert MalformedSignatures();
-
-        signer = address(bytes20(data[:20]));
-        publicKey = _publicKey(signer);
-        if (publicKey.length != publicKeyLength) revert PublicKeyNotStored(signer);
-        signature = data[20:];
+    function _recoverSigners(bytes32 messageHash, bytes[] calldata signatures) private view returns (address[] memory) {
+        return signatureVerifierContract.recoverSigners(messageHash, signatures);
     }
 
     /**
@@ -323,17 +291,17 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
 
     /**
      * @notice Stores one public key, see `_storePublicKeys`
-     * @param publicKey The public key
+     * @param key The public key
      */
-    function _storePublicKey(bytes memory publicKey) internal {
-        _storePublicKey(_baseWeightedMultisigStorage(), publicKey);
+    function _storePublicKey(bytes memory key) internal {
+        _storePublicKey(_baseWeightedMultisigStorage(), key);
     }
 
-    function _storePublicKey(BaseWeightedMultisigStorage storage slot, bytes memory publicKey) private {
-        uint256 length = publicKey.length;
+    function _storePublicKey(BaseWeightedMultisigStorage storage slot, bytes memory key) private {
+        uint256 length = key.length;
         if (length == 0 || length > MAX_PUBLIC_KEY_LENGTH) revert InvalidPublicKeyLength();
 
-        _storePublicKey(slot, _publicKeyToSigner(publicKey), publicKey);
+        _storePublicKey(slot, _publicKeyToSigner(key), key);
     }
 
     /**
@@ -342,13 +310,13 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     function _storePublicKey(
         BaseWeightedMultisigStorage storage slot,
         address signer,
-        bytes memory publicKey
+        bytes memory key
     ) private {
         if (slot.publicKeyPointers[signer] != address(0)) return;
 
-        // creation code that returns everything after itself as the runtime code (0x00 || publicKey):
+        // creation code that returns everything after itself as the runtime code (0x00 || key):
         // PUSH1 0x0B, MSIZE, DUP2, CODESIZE, SUB, DUP1, SWAP3, MSIZE, CODECOPY, RETURN
-        bytes memory creationCode = abi.encodePacked(hex'600B5981380380925939F3', hex'00', publicKey);
+        bytes memory creationCode = abi.encodePacked(hex'600B5981380380925939F3', hex'00', key);
         address pointer;
         assembly {
             pointer := create(0, add(creationCode, 32), mload(creationCode))
@@ -362,25 +330,25 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     /**
      * @notice Returns the stored public key of a signer, empty if none is stored
      */
-    function _publicKey(address signer) internal view returns (bytes memory publicKey) {
+    function _publicKey(address signer) internal view returns (bytes memory key) {
         address pointer = _baseWeightedMultisigStorage().publicKeyPointers[signer];
-        if (pointer == address(0)) return publicKey;
+        if (pointer == address(0)) return key;
 
         assembly {
             // skip the 0x00 prefix
             let length := sub(extcodesize(pointer), 1)
-            publicKey := mload(0x40)
-            mstore(publicKey, length)
-            extcodecopy(pointer, add(publicKey, 0x20), 1, length)
-            mstore(0x40, and(add(add(publicKey, 0x3f), length), not(0x1f)))
+            key := mload(0x40)
+            mstore(key, length)
+            extcodecopy(pointer, add(key, 0x20), 1, length)
+            mstore(0x40, and(add(add(key, 0x3f), length), not(0x1f)))
         }
     }
 
     /**
      * @notice The signer address of a public key whose signer cannot be recovered from signatures
      */
-    function _publicKeyToSigner(bytes memory publicKey) internal pure returns (address) {
-        return address(uint160(uint256(keccak256(publicKey))));
+    function _publicKeyToSigner(bytes memory key) internal pure returns (address) {
+        return address(uint160(uint256(keccak256(key))));
     }
 
     /**

@@ -31,12 +31,14 @@ contract InterchainMultisig is Caller, BaseWeightedMultisig, IInterchainMultisig
      * @dev Sets the initial list of signers and corresponding threshold.
      * @param chainName The name of the chain
      * @param signers The weighted signers payload
+     * @param signatureVerifier_ The contract that verifies the signatures of the signers
      */
     constructor(
         string memory chainName,
         bytes32 domainSeparator_,
-        WeightedSigners memory signers
-    ) BaseWeightedMultisig(0, domainSeparator_, 0) {
+        WeightedSigners memory signers,
+        address signatureVerifier_
+    ) BaseWeightedMultisig(0, domainSeparator_, 0, signatureVerifier_) {
         if (bytes(chainName).length == 0) revert InvalidChainName();
 
         chainNameHash = keccak256(bytes(chainName));

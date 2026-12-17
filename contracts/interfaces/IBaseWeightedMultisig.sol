@@ -11,12 +11,23 @@ interface IBaseWeightedMultisig {
     error DuplicateSigners(bytes32 signersHash);
     error RedundantSignaturesProvided(uint256 required, uint256 provided);
     error InsufficientRotationDelay(uint256 minimumRotationDelay, uint256 lastRotationTimestamp, uint256 timeElapsed);
+    error InvalidSignatureVerifier();
     error InvalidPublicKeyLength();
     error PublicKeyStoreFailed();
-    error PublicKeyNotStored(address signer);
 
     event SignersRotated(uint256 indexed epoch, bytes32 indexed signersHash, bytes signers);
     event PublicKeyStored(address indexed signer);
+
+    /**
+     * @notice Returns the contract that verifies the signatures of the signers
+     */
+    function signatureVerifier() external view returns (address);
+
+    /**
+     * @notice Returns the stored public key of a signer, empty if none is stored
+     * @param signer The signer address
+     */
+    function publicKey(address signer) external view returns (bytes memory);
 
     /**
      * @dev This function returns the old signers retention period

@@ -29,6 +29,15 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     /// @dev Upper bound for a stored public key: the code of its data contract is `0x00 || publicKey` (EIP-170)
     uint256 internal constant MAX_PUBLIC_KEY_LENGTH = 24575;
 
+    /// @dev Set in the algorithm byte of a proof entry that carries the signer address instead of its public key,
+    /// which the gateway stored before: `(algorithm | 0x80) || signer (20 bytes) || rest` stands for
+    /// `algorithm || publicKey || rest` (see `_recoverSigners`)
+    uint8 internal constant STORED_PUBLIC_KEY_FLAG = 0x80;
+
+    /// @dev A proof entry of this length is an ECDSA signature without algorithm byte (see `SignatureVerifier`), so its
+    /// first byte is not an algorithm byte
+    uint256 internal constant ECDSA_SIGNATURE_LENGTH = 65;
+
     /// @dev Previous signers retention. 0 means only the current signers are valid
     uint256 public immutable previousSignersRetention;
 
@@ -263,17 +272,62 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
      * @notice Returns the signers of the signatures over messageHash, in their order, to match against the signer
      * addresses: the signature verifier verifies them, in one call for the whole proof, and reverts for a signature
      * that does not verify
+     * @dev An entry that refers to a stored public key (`STORED_PUBLIC_KEY_FLAG`) is first turned back into the entry
+     * that carries the key, so the verifier only sees entries it knows. Its signer is then the address of the stored
+     * key, which is the address the entry names, since keys are stored under the address derived from them.
      * @param messageHash The hash of the message that was signed
      * @param signatures The signatures
      * @return The signer address of each signature
      */
     function _recoverSigners(bytes32 messageHash, bytes[] calldata signatures) private view returns (address[] memory) {
+        uint256 signaturesLength = signatures.length;
+
+        for (uint256 i; i < signaturesLength; ++i) {
+            if (_refersToStoredPublicKey(signatures[i])) {
+                return signatureVerifierContract.recoverSigners(messageHash, _withStoredPublicKeys(signatures));
+            }
+        }
+
         return signatureVerifierContract.recoverSigners(messageHash, signatures);
     }
 
     /**
+     * @notice Returns the entries with each entry that refers to a stored public key replaced by the entry that carries
+     * the key: `(algorithm | 0x80) || signer || rest` becomes `algorithm || publicKey || rest`
+     * @dev Reverts with `PublicKeyNotStored` if no key is stored for the signer
+     */
+    function _withStoredPublicKeys(bytes[] calldata signatures) private view returns (bytes[] memory entries) {
+        uint256 signaturesLength = signatures.length;
+        entries = new bytes[](signaturesLength);
+
+        for (uint256 i; i < signaturesLength; ++i) {
+            bytes calldata signature = signatures[i];
+
+            if (!_refersToStoredPublicKey(signature)) {
+                entries[i] = signature;
+                continue;
+            }
+
+            if (signature.length < 21) revert MalformedSignatures();
+
+            address signer = address(bytes20(signature[1:21]));
+            bytes memory storedKey = _publicKey(signer);
+            if (storedKey.length == 0) revert PublicKeyNotStored(signer);
+
+            entries[i] = abi.encodePacked(uint8(signature[0]) ^ STORED_PUBLIC_KEY_FLAG, storedKey, signature[21:]);
+        }
+    }
+
+    function _refersToStoredPublicKey(bytes calldata signature) private pure returns (bool) {
+        return
+            signature.length != ECDSA_SIGNATURE_LENGTH &&
+            signature.length != 0 &&
+            uint8(signature[0]) & STORED_PUBLIC_KEY_FLAG != 0;
+    }
+
+    /**
      * @notice Stores public keys, so that proofs can refer to their signers by address instead of carrying the keys.
-     * @dev Keys can be stored at any time, e.g. as soon as a verifier registers its key, before it is in a signer set.
+     * @dev Keys can be stored at any time, before or after their signers are in a signer set.
      * A key is content addressed: it is only ever stored under the signer address derived from it, so a key can't take
      * another signer's place, and a key whose address is in no signer set is never used. Nothing iterates over stored
      * keys. Storing a key that is already stored is a no-op. A key is kept as the code of a data contract
@@ -287,14 +341,6 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
         for (uint256 i; i < keysLength; ++i) {
             _storePublicKey(slot, publicKeys[i]);
         }
-    }
-
-    /**
-     * @notice Stores one public key, see `_storePublicKeys`
-     * @param key The public key
-     */
-    function _storePublicKey(bytes memory key) internal {
-        _storePublicKey(_baseWeightedMultisigStorage(), key);
     }
 
     function _storePublicKey(BaseWeightedMultisigStorage storage slot, bytes memory key) private {

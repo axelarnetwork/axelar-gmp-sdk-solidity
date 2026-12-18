@@ -27,9 +27,6 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
 
     struct AxelarAmplifierGatewayStorage {
         address operator;
-        // appended: keccak256(abi.encode(sourceChain, sourceAddress)) of the Axelar contract that announces signer
-        // public keys in messages to this gateway (see `execute`)
-        bytes32 publicKeySourceHash;
     }
 
     /**
@@ -126,58 +123,19 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
     }
 
     /**
-     * @notice Stores the public key of a signer, announced by Axelar in a message to this gateway.
-     * @dev When a verifier registers a public key of a type whose keys gateways store, Axelar sends the key in a
-     * message from the configured source (see `setPublicKeySource`) to this gateway. It is approved like any other
-     * message and relayed to this function, the standard `execute` of an Axelar executable. The payload is the public
-     * key; it is stored under the signer address derived from it, so proofs can refer to the signer by address.
-     * @param commandId The commandId of the message
-     * @param sourceChain The source chain of the message
-     * @param sourceAddress The source address of the message
-     * @param payload The public key
+     * @notice Stores public keys of signers, signed by the Axelar signers.
+     * @dev A verifier whose signatures don't reveal its public key (e.g. ML-DSA-65) has Axelar sign its key, so proofs
+     * can refer to it by address instead of carrying the key (see `BaseWeightedMultisig`). The keys don't have to
+     * belong to the current or next signers. Each key is stored under the signer address derived from it; keys
+     * already stored are skipped. Like `approveMessages`, any signers still in retention can sign.
+     * @param publicKeys The public keys to store.
+     * @param proof The proof signed by the Axelar signers for this command.
      */
-    function execute(
-        bytes32 commandId,
-        string calldata sourceChain,
-        string calldata sourceAddress,
-        bytes calldata payload
-    ) external whenNotPausedExceptForBypass {
-        bytes32 sourceHash = _axelarAmplifierGatewayStorage().publicKeySourceHash;
-        if (sourceHash == bytes32(0) || keccak256(abi.encode(sourceChain, sourceAddress)) != sourceHash)
-            revert InvalidPublicKeySource();
+    function storePublicKeys(bytes[] calldata publicKeys, Proof calldata proof) external {
+        bytes32 dataHash = keccak256(abi.encode(CommandType.StorePublicKeys, publicKeys));
 
-        if (!_validateMessage(commandId, sourceChain, sourceAddress, address(this), keccak256(payload)))
-            revert NotApprovedByGateway();
+        _validateProof(dataHash, proof);
 
-        _storePublicKey(payload);
-    }
-
-    /**
-     * @notice Sets the Axelar contract whose messages to this gateway announce signer public keys (see `execute`).
-     * @param sourceChain The source chain, e.g. `axelar`
-     * @param sourceAddress The address of the announcing contract on the source chain
-     */
-    function setPublicKeySource(string calldata sourceChain, string calldata sourceAddress) external onlyOwner {
-        _axelarAmplifierGatewayStorage().publicKeySourceHash = keccak256(abi.encode(sourceChain, sourceAddress));
-
-        emit PublicKeySourceSet(sourceChain, sourceAddress);
-    }
-
-    /**
-     * @notice Returns keccak256(abi.encode(sourceChain, sourceAddress)) of the public key source, see
-     * `setPublicKeySource`
-     */
-    function publicKeySourceHash() external view returns (bytes32) {
-        return _axelarAmplifierGatewayStorage().publicKeySourceHash;
-    }
-
-    /**
-     * @notice Stores public keys directly, e.g. those of signers that registered their key before this gateway listened
-     * to the public key source. Keys are content addressed: each is only ever stored under the signer address derived
-     * from it.
-     * @param publicKeys The public keys to store
-     */
-    function storePublicKeys(bytes[] calldata publicKeys) external onlyOperatorOrOwner {
         _storePublicKeys(publicKeys);
     }
 

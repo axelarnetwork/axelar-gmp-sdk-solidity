@@ -14,6 +14,10 @@ const { expectRevert } = require('../utils');
 
 const APPROVE_MESSAGES = 0;
 const ROTATE_SIGNERS = 1;
+const STORE_PUBLIC_KEYS = 2;
+
+// set in the algorithm byte of an entry that refers to a key the gateway stored: (algorithm | 0x80) || signer || signature
+const STORED_PUBLIC_KEY_FLAG = 0x80;
 
 // ML-DSA-65 verification in Solidity costs tens of millions of gas: raise the block gas limit of the test network
 const BLOCK_GAS_LIMIT = 1000000000;
@@ -79,6 +83,16 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         defaultAbiCoder.encode(['uint8', MESSAGE_TYPE], [APPROVE_MESSAGES, messages]);
     const rotateSignersData = (newSigners) =>
         defaultAbiCoder.encode(['uint8', WEIGHTED_SIGNERS_TYPE], [ROTATE_SIGNERS, newSigners]);
+    const storePublicKeysData = (publicKeys) =>
+        defaultAbiCoder.encode(['uint8', 'bytes[]'], [STORE_PUBLIC_KEYS, publicKeys]);
+
+    // the entry that refers to the stored key of an ML-DSA entry's signer: (algorithm | 0x80) || signer || signature
+    const storedKeyEntryOf = (signer, entry) =>
+        hexConcat([
+            hexlify(signer.scheme.algorithm | STORED_PUBLIC_KEY_FLAG),
+            signer.address,
+            hexlify(arrayify(entry).slice(1 + signer.scheme.publicKeyLen)),
+        ]);
 
     // what a signer signs: ECDSA wallets sign the preimage as an Ethereum Signed Message, whose hash is the
     // messageHashToSign that ML-DSA signers sign
@@ -335,12 +349,21 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
                 [await entryOf(signers44[0], signing), ALGORITHM_ML_DSA_44],
                 [hexConcat(['0x01', '0x' + '11'.repeat(96)]), ALGORITHM_ED25519],
                 [hexConcat(['0x03', '0x' + '11'.repeat(100)]), 3],
-                [hexConcat(['0xff', '0x' + '11'.repeat(100)]), 255],
+                [hexConcat(['0x7f', '0x' + '11'.repeat(100)]), 127],
             ]) {
                 await expect(gateway.approveMessages(messages, { signers: ecdsaSet, signatures: [ecdsaEntry, entry] }))
                     .to.be.revertedWithCustomError(ecdsaVerifier, 'UnsupportedSignatureAlgorithm')
                     .withArgs(algorithm);
             }
+
+            // an algorithm byte with the stored key flag (0x80) refers to a key the gateway stored for the signer that
+            // follows it, here none
+            const storedKeyEntry = hexConcat(['0xff', '0x' + '11'.repeat(100)]);
+            await expect(
+                gateway.approveMessages(messages, { signers: ecdsaSet, signatures: [ecdsaEntry, storedKeyEntry] }),
+            )
+                .to.be.revertedWithCustomError(gateway, 'PublicKeyNotStored')
+                .withArgs(getAddress('0x' + '11'.repeat(20)));
         });
     });
 
@@ -646,6 +669,103 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
 
             await gateway.approveMessages(messages, proof, gasOptions);
             expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+    });
+
+    describe('ML-DSA keys stored by the gateway (EthereumSignatureVerifier)', () => {
+        // the gateway turns an entry that refers to a stored key back into the entry that carries it, so the verifier
+        // (and its precompile) gets exactly what it gets for the full entry
+
+        // stores the keys of `signers` with a proof of `signingSigners` of `set`
+        const storeKeys = async (gateway, set, signingSigners, signers) => {
+            const publicKeys = signers.map((signer) => hexlify(signer.publicKey));
+            const data = storePublicKeysData(publicKeys);
+            const proof = await proofOf(gateway, data, set, signingSigners);
+            const { messageHash } = await signingOf(gateway, data, set);
+
+            await allowEntries(EIP8355_ML_DSA_65, messageHash, proof.signatures);
+            await allowEntries(EIP8355_ML_DSA_44, messageHash, proof.signatures);
+
+            return gateway.storePublicKeys(publicKeys, proof, gasOptions);
+        };
+
+        it('should approve messages with entries that refer to stored ML-DSA-65 and ML-DSA-44 keys', async () => {
+            const mixedSet = weightedSignersOf([signersA[0], signers44[0], ecdsaSigners[0]], 3, 'stored');
+            const gateway = await deployGateway(eip8355Verifier, mixedSet);
+
+            // the ECDSA signer and the two ML-DSA signers sign their own keys
+            await expect(
+                storeKeys(gateway, mixedSet, [signersA[0], signers44[0], ecdsaSigners[0]], [signersA[0], signers44[0]]),
+            )
+                .to.emit(gateway, 'PublicKeyStored')
+                .withArgs(signersA[0].address);
+            expect(await gateway.publicKey(signersA[0].address)).to.equal(hexlify(signersA[0].publicKey));
+            expect(await gateway.publicKey(signers44[0].address)).to.equal(hexlify(signers44[0].publicKey));
+
+            const messages = [message(50)];
+            const data = approveMessagesData(messages);
+            const full = await proofOf(gateway, data, mixedSet, [signersA[0], signers44[0], ecdsaSigners[0]]);
+            const { messageHash } = await signingOf(gateway, data, mixedSet);
+            await allowEntries(EIP8355_ML_DSA_65, messageHash, full.signatures);
+            await allowEntries(EIP8355_ML_DSA_44, messageHash, full.signatures);
+
+            const signersInOrder = sortedByAddress([signersA[0], signers44[0], ecdsaSigners[0]]);
+            const short = {
+                ...full,
+                signatures: full.signatures.map((entry, i) =>
+                    signersInOrder[i].scheme === undefined ? entry : storedKeyEntryOf(signersInOrder[i], entry),
+                ),
+            };
+
+            const size = ({ signatures }) => signatures.reduce((sum, entry) => sum + arrayify(entry).length, 0);
+            expect(size(full) - size(short)).to.equal(1952 - 20 + (1312 - 20));
+
+            await gateway.approveMessages(messages, short, gasOptions);
+            expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+
+        it('should store keys of verifiers that are not signers yet, then accept their short entries after rotation', async () => {
+            const gateway = await deployGateway(eip8355Verifier, setA);
+
+            // the current signers sign the keys of the next ones
+            await (await storeKeys(gateway, setA, signersA.slice(0, 2), signersB)).wait();
+
+            const rotation = await proofOf(gateway, rotateSignersData(setB), setA, signersA.slice(0, 2));
+            const { messageHash: rotationHash } = await signingOf(gateway, rotateSignersData(setB), setA);
+            await allowEntries(EIP8355_ML_DSA_65, rotationHash, rotation.signatures);
+            await (await gateway.rotateSigners(setB, rotation, gasOptions)).wait();
+
+            const messages = [message(51)];
+            const data = approveMessagesData(messages);
+            const full = await proofOf(gateway, data, setB, signersB.slice(0, 2));
+            const { messageHash } = await signingOf(gateway, data, setB);
+            await allowEntries(EIP8355_ML_DSA_65, messageHash, full.signatures);
+
+            const signersInOrder = sortedByAddress(signersB.slice(0, 2));
+            full.signatures = full.signatures.map((entry, i) => storedKeyEntryOf(signersInOrder[i], entry));
+
+            await gateway.approveMessages(messages, full, gasOptions);
+            expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+
+        it('should reject a short entry that names another stored signer', async () => {
+            const gateway = await deployGateway(eip8355Verifier, setA);
+            await (await storeKeys(gateway, setA, signersA.slice(0, 2), signersA)).wait();
+
+            const messages = [message(52)];
+            const data = approveMessagesData(messages);
+            const proof = await proofOf(gateway, data, setA, signersA.slice(0, 2));
+            const { messageHash } = await signingOf(gateway, data, setA);
+            await allowEntries(EIP8355_ML_DSA_65, messageHash, proof.signatures);
+
+            // the signature of the first signer, under the name of the third
+            const [first] = sortedByAddress(signersA.slice(0, 2));
+            const third = signersA.find((signer) => !signersA.slice(0, 2).includes(signer));
+            proof.signatures[0] = storedKeyEntryOf({ ...first, address: third.address }, proof.signatures[0]);
+
+            await expect(gateway.approveMessages(messages, proof, gasOptions))
+                .to.be.revertedWithCustomError(eip8355Verifier, 'SignatureVerificationFailed')
+                .withArgs(ALGORITHM_ML_DSA_65);
         });
     });
 

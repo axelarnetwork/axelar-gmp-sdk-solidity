@@ -21,7 +21,7 @@ describe('MLDSA65Verifier', () => {
     before(async () => {
         await network.provider.send('evm_setBlockGasLimit', [ethers.utils.hexlify(BLOCK_GAS_LIMIT)]);
 
-        const factory = await ethers.getContractFactory('MLDSA65Verifier');
+        const factory = await ethers.getContractFactory('TestMLDSA65Verifier');
         verifier = await factory.deploy();
         await verifier.deployTransaction.wait();
     });

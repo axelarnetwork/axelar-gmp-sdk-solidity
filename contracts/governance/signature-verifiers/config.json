@@ -1,0 +1,18 @@
+{
+    "default": {
+        "ECDSARecover": {}
+    },
+    "polygon": {
+        "ECDSARecover": {},
+        "MLDSA65Precompile": { "precompile": "0x0000000000000000000000000000000000000113" }
+    },
+    "ethereum": {
+        "ECDSARecover": {},
+        "MLDSA65Precompile": { "precompile": "0x0000000000000000000000000000000000000013" },
+        "MLDSA44Precompile": { "precompile": "0x0000000000000000000000000000000000000012" }
+    },
+    "devnet": {
+        "ECDSARecover": {},
+        "MLDSA65Solidity": {}
+    }
+}

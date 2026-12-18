@@ -143,7 +143,8 @@ The data hash is calculated depending on the command type.
 ```solidity
 enum CommandType {
     ApproveMessages,
-    RotateSigners
+    RotateSigners,
+    StorePublicKeys
 }
 
 // For approveMessages. `messages` has type `Message[]`
@@ -151,6 +152,9 @@ bytes32 dataHash = keccak256(abi.encode(CommandType.ApproveMessages, messages));
 
 // For rotateSigners. `newSigners` has type `WeightedSigners`
 bytes32 dataHash = keccak256(abi.encode(CommandType.RotateSigners, newSigners));
+
+// For storePublicKeys. `publicKeys` has type `bytes[]`
+bytes32 dataHash = keccak256(abi.encode(CommandType.StorePublicKeys, publicKeys));
 ```
 
 The message hash to be signed is then:

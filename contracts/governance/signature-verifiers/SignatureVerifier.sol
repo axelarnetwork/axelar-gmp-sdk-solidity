@@ -13,7 +13,9 @@ import { ISignatureVerifier } from '../../interfaces/ISignatureVerifier.sol';
  * chain's precompile addresses as constants, so that it holds only the code of its algorithms.
  * @dev An entry is an ECDSA signature of 65 bytes (r || s || v), or an algorithm byte, in the numbering of tofnd and
  * ampd, followed by that algorithm's data, as its mix-in describes. Any entry of 65 bytes is read as ECDSA without its
- * algorithm byte, so no algorithm may give 65-byte entries.
+ * algorithm byte, so no algorithm may give 65-byte entries. With the stored public key flag 0x80 in the algorithm byte,
+ * an entry carries the 20-byte signer address instead of the public key; the verifier reads the key, which the
+ * multisig stored under that address, from the multisig that calls it.
  *
  * Each mix-in overrides `_recoverSigner` with the branch of its algorithm, and passes every other algorithm on to the
  * next mix-in (`super`), down to this contract, which rejects it. Likewise for `_supportedAlgorithms`. A verifier has no
@@ -21,6 +23,9 @@ import { ISignatureVerifier } from '../../interfaces/ISignatureVerifier.sol';
  */
 abstract contract SignatureVerifier is ISignatureVerifier {
     uint8 internal constant ALGORITHM_ECDSA = 0;
+
+    /// @dev Set in the algorithm byte of an entry that carries the signer address instead of its public key
+    uint8 internal constant STORED_PUBLIC_KEY_FLAG = 0x80;
 
     uint256 internal constant ECDSA_SIGNATURE_LEN = 65;
 
@@ -41,11 +46,19 @@ abstract contract SignatureVerifier is ISignatureVerifier {
             bytes calldata signature = signatures[i];
 
             if (signature.length == ECDSA_SIGNATURE_LEN) {
-                signers[i] = _recoverSigner(messageHash, ALGORITHM_ECDSA, signature);
+                signers[i] = _recoverSigner(messageHash, ALGORITHM_ECDSA, false, signature);
             } else {
                 if (signature.length == 0) revert InvalidSignatureEncoding();
 
-                signers[i] = _recoverSigner(messageHash, uint8(signature[0]), signature[1:]);
+                // the first byte is the algorithm, with the stored public key flag in its top bit
+                uint8 algorithmByte = uint8(signature[0]);
+
+                signers[i] = _recoverSigner(
+                    messageHash,
+                    algorithmByte & ~STORED_PUBLIC_KEY_FLAG,
+                    algorithmByte & STORED_PUBLIC_KEY_FLAG != 0,
+                    signature[1:]
+                );
             }
         }
     }
@@ -58,12 +71,14 @@ abstract contract SignatureVerifier is ISignatureVerifier {
     }
 
     /**
-     * @dev Returns the signer of one entry: its algorithm, and its data after the algorithm byte. The mix-ins override it;
-     * this end of the chain rejects the algorithms none of them holds.
+     * @dev Returns the signer of one entry: its algorithm, whether it refers to a stored public key (the top bit of its
+     * algorithm byte), and its data after the algorithm byte. The mix-ins override it; this end of the chain rejects the
+     * algorithms none of them holds.
      */
     function _recoverSigner(
         bytes32, /* messageHash */
         uint8 algorithm,
+        bool, /* storedPublicKey */
         bytes calldata /* data */
     ) internal view virtual returns (address) {
         revert UnsupportedSignatureAlgorithm(algorithm);

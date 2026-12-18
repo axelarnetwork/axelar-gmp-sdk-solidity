@@ -15,13 +15,15 @@ abstract contract ECDSARecover is SignatureVerifier {
     function _recoverSigner(
         bytes32 messageHash,
         uint8 algorithm,
+        bool storedPublicKey,
         bytes calldata signature
     ) internal view virtual override returns (address) {
         if (algorithm != ALGORITHM_ECDSA) {
-            return super._recoverSigner(messageHash, algorithm, signature);
+            return super._recoverSigner(messageHash, algorithm, storedPublicKey, signature);
         }
 
-        if (signature.length != ECDSA_SIGNATURE_LEN) revert InvalidSignatureEncoding();
+        // an ECDSA signer is recovered from its signature, so an entry never refers to a stored public key
+        if (storedPublicKey || signature.length != ECDSA_SIGNATURE_LEN) revert InvalidSignatureEncoding();
 
         return ECDSA.recover(messageHash, signature);
     }

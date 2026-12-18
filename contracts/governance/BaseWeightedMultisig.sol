@@ -11,7 +11,7 @@ import { WeightedSigner, WeightedSigners, Proof } from '../types/WeightedMultisi
     @notice Base contract to build a weighted multisig verification. The signatures of a proof are verified by a separate
     signature verifier (`ISignatureVerifier`), set in the constructor, which holds the signature algorithms the chain
     accepts (see `signature-verifiers/`): this contract holds no code of any signature algorithm. It also stores signer
-    public keys (`publicKey`).
+    public keys, which the verifier reads for the entries that refer to a stored key (`publicKey`).
 */
 abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     // keccak256('BaseWeightedMultisig.Slot') - 1;

@@ -24,9 +24,10 @@ contract TestMLDSA44Verifier is MLDSA44Precompile, ECDSARecover {
     function _recoverSigner(
         bytes32 messageHash,
         uint8 algorithm,
+        bool storedPublicKey,
         bytes calldata data
     ) internal view override(MLDSA44Precompile, ECDSARecover) returns (address) {
-        return super._recoverSigner(messageHash, algorithm, data);
+        return super._recoverSigner(messageHash, algorithm, storedPublicKey, data);
     }
 
     function _supportedAlgorithms() internal pure override(MLDSA44Precompile, ECDSARecover) returns (uint8[] memory) {

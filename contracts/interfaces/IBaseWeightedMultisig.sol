@@ -11,8 +11,14 @@ interface IBaseWeightedMultisig {
     error DuplicateSigners(bytes32 signersHash);
     error RedundantSignaturesProvided(uint256 required, uint256 provided);
     error InsufficientRotationDelay(uint256 minimumRotationDelay, uint256 lastRotationTimestamp, uint256 timeElapsed);
+    error InvalidSignatureVerifier();
 
     event SignersRotated(uint256 indexed epoch, bytes32 indexed signersHash, bytes signers);
+
+    /**
+     * @notice Returns the contract that verifies the signatures of the signers
+     */
+    function signatureVerifier() external view returns (address);
 
     /**
      * @dev This function returns the old signers retention period

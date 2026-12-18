@@ -8,8 +8,9 @@ contract TestAxelarAmplifierGateway is AxelarAmplifierGateway {
     constructor(
         uint256 previousSignersRetention_,
         bytes32 domainSeparator_,
-        uint256 minimumRotationDelay_
-    ) AxelarAmplifierGateway(previousSignersRetention_, domainSeparator_, minimumRotationDelay_) {
+        uint256 minimumRotationDelay_,
+        address signatureVerifier_
+    ) AxelarAmplifierGateway(previousSignersRetention_, domainSeparator_, minimumRotationDelay_, signatureVerifier_) {
         if (AXELAR_AMPLIFIER_GATEWAY_SLOT != bytes32(uint256(keccak256('AxelarAmplifierGateway.Slot')) - 1)) {
             revert('AxelarAmplifierGateway.Slot');
         }

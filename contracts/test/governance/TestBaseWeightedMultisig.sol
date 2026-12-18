@@ -11,8 +11,9 @@ contract TestBaseWeightedMultisig is BaseWeightedMultisig {
     constructor(
         uint256 previousSignersRetention_,
         bytes32 domainSeparator_,
-        WeightedSigners memory initialSigners
-    ) BaseWeightedMultisig(previousSignersRetention_, domainSeparator_, 0) {
+        WeightedSigners memory initialSigners,
+        address signatureVerifier_
+    ) BaseWeightedMultisig(previousSignersRetention_, domainSeparator_, 0, signatureVerifier_) {
         if (BASE_WEIGHTED_MULTISIG_SLOT != bytes32(uint256(keccak256('BaseWeightedMultisig.Slot')) - 1)) {
             revert('BaseWeightedMultisig.Slot');
         }

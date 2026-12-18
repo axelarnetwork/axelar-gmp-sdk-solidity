@@ -3,12 +3,14 @@
 pragma solidity ^0.8.0;
 
 import { IBaseWeightedMultisig } from '../interfaces/IBaseWeightedMultisig.sol';
-import { ECDSA } from '../libs/ECDSA.sol';
+import { ISignatureVerifier } from '../interfaces/ISignatureVerifier.sol';
 import { WeightedSigner, WeightedSigners, Proof } from '../types/WeightedMultisigTypes.sol';
 
 /**
     @title BaseWeightedMultisig Contract
-    @notice Base contract to build a weighted multisig verification
+    @notice Base contract to build a weighted multisig verification. The signatures of a proof are verified by a separate
+    signature verifier (`ISignatureVerifier`), set in the constructor, which holds the signature algorithms the chain
+    accepts (see `signature-verifiers/`): this contract holds no code of any signature algorithm.
 */
 abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     // keccak256('BaseWeightedMultisig.Slot') - 1;
@@ -31,26 +33,41 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
     /// @dev The minimum delay required between rotations
     uint256 public immutable minimumRotationDelay;
 
+    /// @dev The contract that verifies the signatures of the signers
+    ISignatureVerifier internal immutable signatureVerifierContract;
+
     /**
      * @dev Initializes the contract.
      * @dev Ownership of this contract should be transferred to the Gateway contract after deployment.
      * @param previousSignersRetention_ The number of previous signers to retain
      * @param domainSeparator_ The domain separator for the signer proof
      * @param minimumRotationDelay_ The minimum delay required between rotations
+     * @param signatureVerifier_ The contract that verifies the signatures of the signers
      */
     constructor(
         uint256 previousSignersRetention_,
         bytes32 domainSeparator_,
-        uint256 minimumRotationDelay_
+        uint256 minimumRotationDelay_,
+        address signatureVerifier_
     ) {
+        if (signatureVerifier_.code.length == 0) revert InvalidSignatureVerifier();
+
         previousSignersRetention = previousSignersRetention_;
         domainSeparator = domainSeparator_;
         minimumRotationDelay = minimumRotationDelay_;
+        signatureVerifierContract = ISignatureVerifier(signatureVerifier_);
     }
 
     /**********************\
     |* External Functions *|
     \**********************/
+
+    /**
+     * @notice Returns the contract that verifies the signatures of the signers
+     */
+    function signatureVerifier() external view returns (address) {
+        return address(signatureVerifierContract);
+    }
 
     /**
      * @notice This function returns the current signers epoch
@@ -190,18 +207,19 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
         bytes32 messageHash,
         WeightedSigners calldata weightedSigners,
         bytes[] calldata signatures
-    ) internal pure {
+    ) internal view {
         WeightedSigner[] calldata signers = weightedSigners.signers;
         uint256 signersLength = signers.length;
         uint256 signaturesLength = signatures.length;
         uint256 signerIndex;
         uint256 totalWeight;
+        address[] memory recoveredSigners = _recoverSigners(messageHash, signatures);
 
         // looking for signers within signers
         // this requires both signers and signatures to be sorted
         // having it sorted allows us to avoid the full inner loop to find a match
         for (uint256 i; i < signaturesLength; ++i) {
-            address recoveredSigner = ECDSA.recover(messageHash, signatures[i]);
+            address recoveredSigner = recoveredSigners[i];
 
             // looping through remaining signers to find a match
             for (; signerIndex < signersLength && recoveredSigner != signers[signerIndex].signer; ++signerIndex) {}
@@ -226,6 +244,18 @@ abstract contract BaseWeightedMultisig is IBaseWeightedMultisig {
 
         // if weight sum below threshold
         revert LowSignaturesWeight();
+    }
+
+    /**
+     * @notice Returns the signers of the signatures over messageHash, in their order, to match against the signer
+     * addresses: the signature verifier verifies them, in one call for the whole proof, and reverts for a signature
+     * that does not verify
+     * @param messageHash The hash of the message that was signed
+     * @param signatures The signatures
+     * @return The signer address of each signature
+     */
+    function _recoverSigners(bytes32 messageHash, bytes[] calldata signatures) private view returns (address[] memory) {
+        return signatureVerifierContract.recoverSigners(messageHash, signatures);
     }
 
     /**

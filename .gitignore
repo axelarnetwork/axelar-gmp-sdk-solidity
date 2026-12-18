@@ -125,3 +125,6 @@ dist
 artifacts
 /interfaces
 temp-arguments.js
+
+# Signature verifiers generated from contracts/governance/signature-verifiers/config.json
+contracts/governance/signature-verifiers/generated/

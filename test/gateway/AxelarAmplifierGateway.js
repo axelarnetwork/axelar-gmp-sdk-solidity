@@ -29,6 +29,7 @@ describe('AxelarAmplifierGateway', () => {
     let weightedSigners;
 
     let gatewayFactory;
+    let signatureVerifier;
     let gatewayProxyFactory;
     let gateway;
     let implementation;
@@ -51,6 +52,10 @@ describe('AxelarAmplifierGateway', () => {
         };
 
         gatewayFactory = await ethers.getContractFactory('AxelarAmplifierGateway', owner);
+
+        // the signature verifier of the chains whose signers sign with ECDSA
+        signatureVerifier = await (await ethers.getContractFactory('DefaultSignatureVerifier', owner)).deploy();
+        await signatureVerifier.deployTransaction.wait(network.config.confirmations);
         gatewayProxyFactory = await ethers.getContractFactory('AxelarAmplifierGatewayProxy', owner);
     });
 
@@ -94,7 +99,12 @@ describe('AxelarAmplifierGateway', () => {
             [operator.address, [weightedSigners]],
         );
 
-        implementation = await gatewayFactory.deploy(previousSignersRetention, domainSeparator, minimumRotationDelay);
+        implementation = await gatewayFactory.deploy(
+            previousSignersRetention,
+            domainSeparator,
+            minimumRotationDelay,
+            signatureVerifier.address,
+        );
         await implementation.deployTransaction.wait(network.config.confirmations);
 
         const proxy = await gatewayProxyFactory.deploy(implementation.address, owner.address, signers, getGasOptions());
@@ -139,7 +149,7 @@ describe('AxelarAmplifierGateway', () => {
         await testBaseGateway.deployTransaction.wait(network.config.confirmations);
 
         const testAxelarGatewayFactory = await ethers.getContractFactory('TestAxelarAmplifierGateway', owner);
-        const testAxelarGateway = await testAxelarGatewayFactory.deploy(0, id('1'), 0);
+        const testAxelarGateway = await testAxelarGatewayFactory.deploy(0, id('1'), 0, signatureVerifier.address);
         await testAxelarGateway.deployTransaction.wait(network.config.confirmations);
     });
 
@@ -918,6 +928,7 @@ describe('AxelarAmplifierGateway', () => {
                 previousSignersRetention,
                 domainSeparator,
                 minimumRotationDelay,
+                signatureVerifier.address,
             );
             await newImplementation.deployTransaction.wait(network.config.confirmations);
             const newImplementationCodehash = keccak256(await ethers.provider.getCode(newImplementation.address));
@@ -1137,6 +1148,7 @@ describe('AxelarAmplifierGateway', () => {
                 previousSignersRetention,
                 domainSeparator,
                 minimumRotationDelay,
+                signatureVerifier.address,
             );
             await newImplementation.deployTransaction.wait(network.config.confirmations);
 
@@ -1152,6 +1164,7 @@ describe('AxelarAmplifierGateway', () => {
                 previousSignersRetention,
                 domainSeparator,
                 minimumRotationDelay,
+                signatureVerifier.address,
             );
             await newImplementation.deployTransaction.wait(network.config.confirmations);
 
@@ -1188,6 +1201,7 @@ describe('AxelarAmplifierGateway', () => {
                 previousSignersRetention,
                 domainSeparator,
                 minimumRotationDelay,
+                signatureVerifier.address,
             );
             await newImplementation.deployTransaction.wait(network.config.confirmations);
 
@@ -1217,6 +1231,7 @@ describe('AxelarAmplifierGateway', () => {
                 previousSignersRetention,
                 domainSeparator,
                 minimumRotationDelay,
+                signatureVerifier.address,
             );
             await newImplementation.deployTransaction.wait(network.config.confirmations);
 
@@ -1239,6 +1254,7 @@ describe('AxelarAmplifierGateway', () => {
                 previousSignersRetention,
                 domainSeparator,
                 minimumRotationDelay,
+                signatureVerifier.address,
             );
             await newImplementation.deployTransaction.wait(network.config.confirmations);
 

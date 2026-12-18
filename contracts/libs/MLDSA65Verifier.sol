@@ -2,7 +2,7 @@
 
 pragma solidity ^0.8.0;
 
-import { IMLDSA65Verifier } from '../interfaces/IMLDSA65Verifier.sol';
+import { ML_DSA_65_PUBLIC_KEY_LEN, ML_DSA_65_SIGNATURE_LEN } from './MLDSA65.sol';
 
 /**
  * WARNING: NOT PRODUCTION CODE. DON'T SHIP. USE PRECOMPILE!!!
@@ -12,13 +12,14 @@ import { IMLDSA65Verifier } from '../interfaces/IMLDSA65Verifier.sol';
  * in plain EVM code. SHAKE128/SHAKE256 are implemented here on top of a Keccak-f[1600] in assembly,
  * since the KECCAK256 opcode cannot squeeze more than one block.
  * @dev This is a straightforward, unoptimized implementation of Algorithm 3 and 8 of FIPS 204:
- * it costs about 35M gas per signature. It is stateless, so it can be deployed once and shared.
+ * it costs about 35M gas per signature. It is an abstract contract, compiled into the contract that uses it
+ * (the `MLDSA65Solidity` signature verifier).
  *
  * This is a prototype: our own implementation, written because no Solidity library of FIPS 204
  * ML-DSA-65 verification was available. It has not been audited and is only tested against test
  * vectors. In production, verify with an ML-DSA precompile (such as EIP-8051 or EIP-8355) instead.
  */
-contract MLDSA65Verifier is IMLDSA65Verifier {
+abstract contract MLDSA65Verifier {
     uint256 internal constant N = 256;
     uint256 internal constant Q = 8380417;
     uint256 internal constant ZETA = 1753;
@@ -36,8 +37,8 @@ contract MLDSA65Verifier is IMLDSA65Verifier {
     uint256 internal constant OMEGA = 55;
     uint256 internal constant C_TILDE_LEN = 48;
 
-    uint256 public constant PUBLIC_KEY_LEN = 1952;
-    uint256 public constant SIGNATURE_LEN = 3309;
+    uint256 public constant PUBLIC_KEY_LEN = ML_DSA_65_PUBLIC_KEY_LEN;
+    uint256 public constant SIGNATURE_LEN = ML_DSA_65_SIGNATURE_LEN;
 
     // public key layout: rho (32) || t1 (K polynomials of 256 10-bit coefficients)
     uint256 internal constant T1_OFFSET = 32;
@@ -73,13 +74,17 @@ contract MLDSA65Verifier is IMLDSA65Verifier {
     }
 
     /**
-     * @inheritdoc IMLDSA65Verifier
+     * @notice Verifies an ML-DSA-65 signature: pure ML-DSA with an empty context string
+     * @param publicKey The encoded public key (pkEncode, 1952 bytes)
+     * @param message The signed message
+     * @param signature The encoded signature (sigEncode, 3309 bytes)
+     * @return True if the signature is valid, false otherwise (including for keys and signatures of the wrong length)
      */
-    function verify(
-        bytes calldata publicKey,
-        bytes calldata message,
+    function _verifyMlDsa65Signature(
+        bytes memory publicKey,
+        bytes memory message,
         bytes calldata signature
-    ) external pure returns (bool) {
+    ) internal pure returns (bool) {
         if (publicKey.length != PUBLIC_KEY_LEN || signature.length != SIGNATURE_LEN) return false;
 
         Context memory ctx;
@@ -93,7 +98,12 @@ contract MLDSA65Verifier is IMLDSA65Verifier {
         if (!hintOk) return false;
 
         ctx.zetas = _zetas();
-        ctx.rho = bytes32(publicKey[0:32]);
+        bytes32 rho;
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            rho := mload(add(publicKey, 32))
+        }
+        ctx.rho = rho;
         ctx.w1Encoded = new bytes(K * W1_POLY_LEN);
 
         // mu = H(H(pk, 64) || M', 64), with M' = 0 || |ctx| || ctx || M and an empty ctx
@@ -125,7 +135,7 @@ contract MLDSA65Verifier is IMLDSA65Verifier {
      */
     function _w1Row(
         Context memory ctx,
-        bytes calldata publicKey,
+        bytes memory publicKey,
         uint256 r
     ) private pure {
         uint256[N] memory acc;
@@ -180,6 +190,26 @@ contract MLDSA65Verifier is IMLDSA65Verifier {
     ) private pure returns (uint256 v) {
         assembly {
             let w := calldataload(add(data.offset, offset))
+            for {
+                let i := 0
+            } lt(i, n) {
+                i := add(i, 1)
+            } {
+                v := or(v, shl(mul(8, i), byte(i, w)))
+            }
+        }
+    }
+
+    /**
+     * @dev The same as `_readLE`, for data in memory
+     */
+    function _readLEMemory(
+        bytes memory data,
+        uint256 offset,
+        uint256 n
+    ) private pure returns (uint256 v) {
+        assembly {
+            let w := mload(add(add(data, 32), offset))
             for {
                 let i := 0
             } lt(i, n) {
@@ -259,14 +289,14 @@ contract MLDSA65Verifier is IMLDSA65Verifier {
      * @dev SimpleBitUnpack of t1[r] (10-bit coefficients), multiplied by 2^d
      */
     function _decodeT1(
-        bytes calldata publicKey,
+        bytes memory publicKey,
         uint256 r,
         uint256[N] memory t1
     ) private pure {
         unchecked {
             // 5 bytes hold 4 coefficients of 10 bits
             for (uint256 g; g < N / 4; ++g) {
-                uint256 v = _readLE(publicKey, T1_OFFSET + r * T1_POLY_LEN + 5 * g, 5);
+                uint256 v = _readLEMemory(publicKey, T1_OFFSET + r * T1_POLY_LEN + 5 * g, 5);
 
                 for (uint256 t; t < 4; ++t) {
                     // < 2^10 * 2^13 < q

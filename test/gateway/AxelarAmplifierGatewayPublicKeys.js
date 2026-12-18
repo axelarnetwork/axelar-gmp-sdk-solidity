@@ -10,11 +10,6 @@ const { encodeWeightedSigners, WEIGHTED_SIGNERS_TYPE } = require('../../scripts/
 const { expectRevert, getGasOptions } = require('../utils');
 
 const APPROVE_MESSAGES = 0;
-const ROTATE_SIGNERS = 1;
-
-// mock scheme of TestAxelarAmplifierGatewayStoredKeys: algorithm byte, with 0x80 set when the key is stored
-const MOCK_ALGORITHM = '0x7f';
-const MOCK_ALGORITHM_STORED_KEY = '0xff';
 
 const MESSAGE_TYPE =
     'tuple(string sourceChain, string messageId, string sourceAddress, address contractAddress, bytes32 payloadHash)[]';
@@ -35,8 +30,8 @@ describe('AxelarAmplifierGateway stored public keys', () => {
     let wallets;
     let weightedSigners;
 
-    let realFactory;
-    let mockFactory;
+    let gatewayFactory;
+    let ecdsaVerifier;
     let proxyFactory;
 
     before(async () => {
@@ -54,55 +49,39 @@ describe('AxelarAmplifierGateway stored public keys', () => {
             nonce: id('0'),
         };
 
-        realFactory = await ethers.getContractFactory('AxelarAmplifierGateway', owner);
-        mockFactory = await ethers.getContractFactory('TestAxelarAmplifierGatewayStoredKeys', owner);
+        gatewayFactory = await ethers.getContractFactory('AxelarAmplifierGateway', owner);
+        ecdsaVerifier = await (await ethers.getContractFactory('DefaultSignatureVerifier', owner)).deploy();
         proxyFactory = await ethers.getContractFactory('AxelarAmplifierGatewayProxy', owner);
     });
 
-    const deploy = async (factory) => {
+    const deploy = async (verifier) => {
         const setupParams = defaultAbiCoder.encode(
             ['address', `${WEIGHTED_SIGNERS_TYPE}[]`],
             [operator.address, [weightedSigners]],
         );
-        const implementation = await factory.deploy(previousSignersRetention, domainSeparator, 0);
+        const implementation = await gatewayFactory.deploy(
+            previousSignersRetention,
+            domainSeparator,
+            0,
+            verifier.address,
+        );
         await implementation.deployTransaction.wait(network.config.confirmations);
         const proxy = await proxyFactory.deploy(implementation.address, owner.address, setupParams, getGasOptions());
         await proxy.deployTransaction.wait(network.config.confirmations);
-        return factory.attach(proxy.address);
+        return gatewayFactory.attach(proxy.address);
     };
 
-    const messages = (n) =>
-        Array.from({ length: n }, (_, i) => ({
-            sourceChain: 'source',
-            messageId: `${i}`,
-            sourceAddress: 'sourceAddress',
-            contractAddress: owner.address,
-            payloadHash: keccak256(toUtf8Bytes(`${i}`)),
-        }));
-
     const approveData = (msgs) => defaultAbiCoder.encode(['uint8', MESSAGE_TYPE], [APPROVE_MESSAGES, msgs]);
-    const rotateData = (signers) => defaultAbiCoder.encode(['uint8', WEIGHTED_SIGNERS_TYPE], [ROTATE_SIGNERS, signers]);
 
     const digest = async (gateway, signers, data) =>
         gateway.messageHashToSign(keccak256(encodeWeightedSigners(signers)), keccak256(data));
 
-    // entry kinds: 'ecdsa' (65 bytes), 'inline' (0x7f || publicKey || signature), 'stored' (0xff || signer || signature)
-    const proofWith = async (gateway, signers, data, signingWallets, kinds) => {
+    // ECDSA proof of the signing wallets
+    const proofWith = async (gateway, signers, data, signingWallets) => {
         const hash = arrayify(await digest(gateway, signers, data));
-        const signatures = signingWallets.map((wallet, i) => {
-            const signature = ethers.utils.joinSignature(wallet._signingKey().signDigest(hash));
-
-            switch (kinds[i]) {
-                case 'ecdsa':
-                    return signature;
-                case 'inline':
-                    return hexConcat([MOCK_ALGORITHM, mockPublicKey(wallet), signature]);
-                case 'stored':
-                    return hexConcat([MOCK_ALGORITHM_STORED_KEY, wallet.address, signature]);
-                default:
-                    throw new Error(kinds[i]);
-            }
-        });
+        const signatures = signingWallets.map((wallet) =>
+            ethers.utils.joinSignature(wallet._signingKey().signDigest(hash)),
+        );
         return { signers, signatures };
     };
 
@@ -110,7 +89,7 @@ describe('AxelarAmplifierGateway stored public keys', () => {
         let gateway;
 
         beforeEach(async () => {
-            gateway = await deploy(realFactory);
+            gateway = await deploy(ecdsaVerifier);
         });
 
         it('should store keys under the signer address derived from them, for the operator', async () => {
@@ -181,18 +160,14 @@ describe('AxelarAmplifierGateway stored public keys', () => {
                 contractAddress: gateway.address,
                 payloadHash: keccak256(key),
             };
-            const proof = await proofWith(gateway, weightedSigners, approveData([message]), wallets.slice(0, 3), [
-                'ecdsa',
-                'ecdsa',
-                'ecdsa',
-            ]);
+            const proof = await proofWith(gateway, weightedSigners, approveData([message]), wallets.slice(0, 3));
             await gateway.approveMessages([message], proof).then((tx) => tx.wait());
 
             return gateway.messageToCommandId(sourceChain, message.messageId);
         };
 
         beforeEach(async () => {
-            gateway = await deploy(realFactory);
+            gateway = await deploy(ecdsaVerifier);
             await gateway.setPublicKeySource(SOURCE_CHAIN, SOURCE_ADDRESS).then((tx) => tx.wait());
         });
 
@@ -254,7 +229,7 @@ describe('AxelarAmplifierGateway stored public keys', () => {
         });
 
         it('should reject all messages while no key source is set', async () => {
-            const unset = await deploy(realFactory);
+            const unset = await deploy(ecdsaVerifier);
             const key = mockPublicKey(wallets[0]);
 
             await expectRevert(
@@ -270,160 +245,6 @@ describe('AxelarAmplifierGateway stored public keys', () => {
                 gateway,
                 'InvalidSender',
                 [user.address],
-            );
-        });
-    });
-
-    describe('proofs referring to stored keys (mock scheme)', () => {
-        let gateway;
-
-        beforeEach(async () => {
-            gateway = await deploy(mockFactory);
-        });
-
-        it('should accept ECDSA, inline-key and stored-key entries in one proof', async () => {
-            await gateway.storePublicKeys([mockPublicKey(wallets[2])]).then((tx) => tx.wait());
-            const msgs = messages(1);
-            const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
-                'ecdsa',
-                'inline',
-                'stored',
-            ]);
-
-            expect(arrayify(proof.signatures[1]).length).to.equal(130);
-            expect(arrayify(proof.signatures[2]).length).to.equal(86);
-
-            await expect(gateway.approveMessages(msgs, proof)).to.emit(gateway, 'MessageApproved');
-        });
-
-        it('should accept proofs of new signers whose keys were stored before their rotation', async () => {
-            const newSigners = { ...weightedSigners, nonce: id('1') };
-            let proof = await proofWith(gateway, weightedSigners, rotateData(newSigners), wallets.slice(0, 3), [
-                'inline',
-                'inline',
-                'inline',
-            ]);
-            // keys are stored as the verifiers register them, before they are in a signer set
-            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
-            await gateway.rotateSigners(newSigners, proof).then((tx) => tx.wait());
-
-            const msgs = messages(2);
-            proof = await proofWith(gateway, newSigners, approveData(msgs), wallets.slice(2, 5), [
-                'stored',
-                'stored',
-                'stored',
-            ]);
-
-            expect(await gateway.validateProof(keccak256(approveData(msgs)), proof)).to.equal(true);
-            await expect(gateway.approveMessages(msgs, proof)).to.emit(gateway, 'MessageApproved');
-        });
-
-        it('should make stored-key proofs cheaper in calldata than inline-key proofs', async () => {
-            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
-            const data = approveData(messages(1));
-            const inline = await proofWith(gateway, weightedSigners, data, wallets.slice(0, 3), [
-                'inline',
-                'inline',
-                'inline',
-            ]);
-            const stored = await proofWith(gateway, weightedSigners, data, wallets.slice(0, 3), [
-                'stored',
-                'stored',
-                'stored',
-            ]);
-
-            const size = (proof) => proof.signatures.reduce((sum, s) => sum + arrayify(s).length, 0);
-            expect(size(inline) - size(stored)).to.equal(3 * (64 - 20));
-        });
-
-        it('should reject a stored-key entry whose key is not stored', async () => {
-            const msgs = messages(1);
-            const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
-                'ecdsa',
-                'ecdsa',
-                'stored',
-            ]);
-
-            await expectRevert(
-                (gasOptions) => gateway.approveMessages(msgs, proof, gasOptions),
-                gateway,
-                'PublicKeyNotStored',
-                [wallets[2].address],
-            );
-        });
-
-        it('should reject a stored-key entry with a signature of another signer', async () => {
-            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
-            const msgs = messages(1);
-            const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
-                'ecdsa',
-                'ecdsa',
-                'stored',
-            ]);
-            // claim wallet 3's slot with wallet 2's signature
-            proof.signatures[2] = hexConcat([
-                MOCK_ALGORITHM_STORED_KEY,
-                wallets[3].address,
-                hexDataSlice(proof.signatures[2], 21),
-            ]);
-
-            await expectRevert(
-                (gasOptions) => gateway.approveMessages(msgs, proof, gasOptions),
-                gateway,
-                'MalformedSignatures',
-            );
-        });
-
-        it('should reject an inline key that is not one of the signers', async () => {
-            const outsider = ethers.Wallet.createRandom();
-            const msgs = messages(1);
-            const proof = await proofWith(
-                gateway,
-                weightedSigners,
-                approveData(msgs),
-                [...wallets.slice(0, 2), outsider],
-                ['ecdsa', 'ecdsa', 'inline'],
-            );
-
-            await expectRevert(
-                (gasOptions) => gateway.approveMessages(msgs, proof, gasOptions),
-                gateway,
-                'MalformedSignatures',
-            );
-        });
-
-        it('should reject entries of an unknown length', async () => {
-            const msgs = messages(1);
-            const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
-                'ecdsa',
-                'ecdsa',
-                'ecdsa',
-            ]);
-            proof.signatures[2] = hexConcat(['0x00', proof.signatures[2]]);
-
-            await expectRevert(
-                (gasOptions) => gateway.approveMessages(msgs, proof, gasOptions),
-                gateway,
-                'MalformedSignatures',
-            );
-        });
-    });
-
-    describe('default gateway', () => {
-        it('should still only accept 65-byte ECDSA entries', async () => {
-            const gateway = await deploy(realFactory);
-            await gateway.storePublicKeys(wallets.map(mockPublicKey)).then((tx) => tx.wait());
-            const msgs = messages(1);
-            const proof = await proofWith(gateway, weightedSigners, approveData(msgs), wallets.slice(0, 3), [
-                'ecdsa',
-                'ecdsa',
-                'stored',
-            ]);
-
-            await expectRevert(
-                (gasOptions) => gateway.approveMessages(msgs, proof, gasOptions),
-                gateway,
-                'InvalidSignatureLength',
             );
         });
     });

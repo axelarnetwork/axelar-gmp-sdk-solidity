@@ -70,12 +70,6 @@ interface IAxelarAmplifierGateway is IPausable, IBaseAmplifierGateway, IBaseWeig
     function storePublicKeys(bytes[] calldata publicKeys) external;
 
     /**
-     * @notice Returns the stored public key of a signer, empty if none is stored.
-     * @param  signer The signer address.
-     */
-    function publicKey(address signer) external view returns (bytes memory);
-
-    /**
      * @notice This function takes dataHash and proof and reverts if proof is invalid
      * @param dataHash The hash of the data being signed
      * @param proof The proof from Axelar signers

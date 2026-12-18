@@ -9,8 +9,9 @@ contract TestInterchainMultisig is InterchainMultisig {
     constructor(
         string memory chainName,
         bytes32 domainSeparator_,
-        WeightedSigners memory weightedSigners
-    ) InterchainMultisig(chainName, domainSeparator_, weightedSigners) {
+        WeightedSigners memory weightedSigners,
+        address signatureVerifier_
+    ) InterchainMultisig(chainName, domainSeparator_, weightedSigners, signatureVerifier_) {
         if (INTERCHAIN_MULTISIG_SLOT != bytes32(uint256(keccak256('InterchainMultisig.Slot')) - 1)) {
             revert('InterchainMultisig.Slot');
         }

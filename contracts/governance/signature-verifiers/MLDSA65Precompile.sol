@@ -54,8 +54,8 @@ abstract contract MLDSA65Precompile is SignatureVerifier {
         // address without a precompile, rejects the signature, so a verifier with a wrong address or input order, or on
         // a chain before the precompile is activated, rejects every signature rather than accepting one.
         bytes memory input = _mlDsa65PrecompileMessageFirst()
-            ? abi.encodePacked(publicKey, messageHash, signature)
-            : abi.encodePacked(publicKey, signature, messageHash);
+            ? bytes.concat(publicKey, messageHash, signature)
+            : bytes.concat(publicKey, signature, messageHash);
 
         (bool success, bytes memory result) = _mlDsa65Precompile().staticcall(input);
 

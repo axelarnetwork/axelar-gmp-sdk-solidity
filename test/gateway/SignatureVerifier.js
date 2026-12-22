@@ -204,7 +204,10 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
     let ecdsaSet;
 
     before(async () => {
-        await network.provider.send('evm_setBlockGasLimit', [hexlify(BLOCK_GAS_LIMIT)]);
+        // only raise it: coverage runs with a higher limit, which the later test files need
+        if ((await ethers.provider.getBlock('latest')).gasLimit.lt(BLOCK_GAS_LIMIT)) {
+            await network.provider.send('evm_setBlockGasLimit', [hexlify(BLOCK_GAS_LIMIT)]);
+        }
 
         [owner, operator, other, ...ecdsaWallets] = await ethers.getSigners();
         ecdsaSigners = sortedByAddress(ecdsaWallets.slice(0, 3));
@@ -351,7 +354,9 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe('ML-DSA-65 verified in Solidity (DevnetSignatureVerifier)', () => {
+    // the describes marked @skip-on-coverage verify ML-DSA-65 in Solidity (the Solidity verifier or Polygon's stand-in),
+    // which runs out of memory under coverage's instrumentation
+    describe('ML-DSA-65 verified in Solidity (DevnetSignatureVerifier) [ @skip-on-coverage ]', () => {
         let gateway;
 
         before(async () => {
@@ -466,7 +471,7 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe("ML-DSA-65 verified by Polygon's precompile (PolygonSignatureVerifier)", () => {
+    describe("ML-DSA-65 verified by Polygon's precompile (PolygonSignatureVerifier) [ @skip-on-coverage ]", () => {
         let gateway;
 
         before(async () => {
@@ -564,7 +569,7 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe('precompile results', () => {
+    describe('precompile results [ @skip-on-coverage ]', () => {
         const messageHash = arrayify(keccak256(toUtf8Bytes('message')));
         const signer = mlDsaSigner(ML_DSA_65, 'precompile');
         const entry = hexConcat(['0x02', signer.publicKey, mlDsa65.sign(messageHash, signer.secretKey)]);
@@ -715,7 +720,7 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe('upgrades', () => {
+    describe('upgrades [ @skip-on-coverage ]', () => {
         it('should upgrade an ECDSA gateway, rotate to ML-DSA-65 signers and back to ECDSA', async () => {
             const gateway = await deployGateway(ecdsaVerifier, ecdsaSet);
 

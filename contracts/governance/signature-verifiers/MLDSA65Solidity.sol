@@ -17,6 +17,7 @@ import { SignatureVerifier } from './SignatureVerifier.sol';
  * 0x02 || publicKey (1952 bytes) || signature (3309 bytes).
  */
 abstract contract MLDSA65Solidity is SignatureVerifier, MLDSA65Verifier {
+    // slither-disable-next-line dead-code
     function _recoverSigner(
         bytes32 messageHash,
         uint8 algorithm,
@@ -40,6 +41,7 @@ abstract contract MLDSA65Solidity is SignatureVerifier, MLDSA65Verifier {
         return signer;
     }
 
+    // slither-disable-next-line dead-code
     function _supportedAlgorithms() internal pure virtual override returns (uint8[] memory) {
         return _prependAlgorithm(ALGORITHM_ML_DSA_65, super._supportedAlgorithms());
     }

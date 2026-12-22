@@ -39,14 +39,23 @@ abstract contract SignatureVerifier is ISignatureVerifier {
 
         for (uint256 i; i < signaturesLength; ++i) {
             bytes calldata signature = signatures[i];
+            uint8 algorithm;
+            address signer;
 
             if (signature.length == ECDSA_SIGNATURE_LEN) {
-                signers[i] = _recoverSigner(messageHash, ALGORITHM_ECDSA, signature);
+                algorithm = ALGORITHM_ECDSA;
+                signer = _recoverSigner(messageHash, algorithm, signature);
             } else {
                 if (signature.length == 0) revert InvalidSignatureEncoding();
 
-                signers[i] = _recoverSigner(messageHash, uint8(signature[0]), signature[1:]);
+                algorithm = uint8(signature[0]);
+                signer = _recoverSigner(messageHash, algorithm, signature[1:]);
             }
+
+            // no mix-in holds the algorithm: a mix-in never returns the zero address for one it holds
+            if (signer == address(0)) revert UnsupportedSignatureAlgorithm(algorithm);
+
+            signers[i] = signer;
         }
     }
 
@@ -58,15 +67,16 @@ abstract contract SignatureVerifier is ISignatureVerifier {
     }
 
     /**
-     * @dev Returns the signer of one entry: its algorithm, and its data after the algorithm byte. The mix-ins override it;
-     * this end of the chain rejects the algorithms none of them holds.
+     * @dev Returns the signer of one entry: its algorithm, and its data after the algorithm byte. The mix-ins override it,
+     * and revert for an entry of their algorithm that does not verify; this end of the chain returns the zero address for
+     * the algorithms none of them holds, which `recoverSigners` rejects.
      */
     function _recoverSigner(
         bytes32, /* messageHash */
-        uint8 algorithm,
+        uint8, /* algorithm */
         bytes calldata /* data */
     ) internal view virtual returns (address) {
-        revert UnsupportedSignatureAlgorithm(algorithm);
+        return address(0);
     }
 
     /**

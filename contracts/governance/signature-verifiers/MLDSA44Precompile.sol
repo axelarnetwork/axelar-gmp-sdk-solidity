@@ -4,6 +4,11 @@ pragma solidity ^0.8.0;
 
 import { SignatureVerifier } from './SignatureVerifier.sol';
 
+/// @dev The algorithm byte of ML-DSA-44, as ALGORITHM_ML_DSA_44 in tofnd and ampd
+uint8 constant ALGORITHM_ML_DSA_44 = 4;
+uint256 constant ML_DSA_44_PUBLIC_KEY_LEN = 1312;
+uint256 constant ML_DSA_44_SIGNATURE_LEN = 2420;
+
 /**
  * @title MLDSA44Precompile
  * @notice Verifies ML-DSA-44 signatures with the chain's precompile, which returns a 32-byte 1 for a valid signature
@@ -13,11 +18,6 @@ import { SignatureVerifier } from './SignatureVerifier.sol';
  * `_mlDsa44PrecompileMessageFirst` with the precompile's address and input order as constants.
  */
 abstract contract MLDSA44Precompile is SignatureVerifier {
-    /// @dev The algorithm byte of ML-DSA-44, as ALGORITHM_ML_DSA_44 in tofnd and ampd
-    uint8 internal constant ALGORITHM_ML_DSA_44 = 4;
-    uint256 internal constant ML_DSA_44_PUBLIC_KEY_LEN = 1312;
-    uint256 internal constant ML_DSA_44_SIGNATURE_LEN = 2420;
-
     /**
      * @notice Returns the address of the chain's ML-DSA-44 precompile
      */
@@ -36,6 +36,7 @@ abstract contract MLDSA44Precompile is SignatureVerifier {
 
     function _mlDsa44PrecompileMessageFirst() internal view virtual returns (bool);
 
+    // slither-disable-next-line dead-code
     function _recoverSigner(
         bytes32 messageHash,
         uint8 algorithm,
@@ -56,8 +57,8 @@ abstract contract MLDSA44Precompile is SignatureVerifier {
         // address without a precompile, rejects the signature, so a verifier with a wrong address or input order, or on
         // a chain before the precompile is activated, rejects every signature rather than accepting one.
         bytes memory input = _mlDsa44PrecompileMessageFirst()
-            ? abi.encodePacked(publicKey, messageHash, signature)
-            : abi.encodePacked(publicKey, signature, messageHash);
+            ? bytes.concat(publicKey, messageHash, signature)
+            : bytes.concat(publicKey, signature, messageHash);
 
         (bool success, bytes memory result) = _mlDsa44Precompile().staticcall(input);
 
@@ -68,6 +69,7 @@ abstract contract MLDSA44Precompile is SignatureVerifier {
         return signer;
     }
 
+    // slither-disable-next-line dead-code
     function _supportedAlgorithms() internal pure virtual override returns (uint8[] memory) {
         return _prependAlgorithm(ALGORITHM_ML_DSA_44, super._supportedAlgorithms());
     }

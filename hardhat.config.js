@@ -1,6 +1,9 @@
 require('@nomicfoundation/hardhat-toolbox');
 require('solidity-coverage');
 require('solidity-docgen');
+const { subtask } = require('hardhat/config');
+const { TASK_COMPILE_SOLIDITY_GET_SOURCE_PATHS } = require('hardhat/builtin-tasks/task-names');
+const { generateSignatureVerifiers } = require('./scripts/generateSignatureVerifiers');
 
 if (process.env.STORAGE_LAYOUT) {
     require('hardhat-storage-layout');
@@ -109,3 +112,10 @@ module.exports = {
         pages: 'files',
     },
 };
+
+// Generate the chains' signature verifiers from their config before every compilation
+subtask(TASK_COMPILE_SOLIDITY_GET_SOURCE_PATHS).setAction(async (args, hre, runSuper) => {
+    generateSignatureVerifiers();
+
+    return runSuper(args);
+});

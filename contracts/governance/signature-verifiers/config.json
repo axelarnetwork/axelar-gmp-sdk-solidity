@@ -1,0 +1,38 @@
+{
+    "default": {
+        "ECDSARecover": { "_active": "mainnet" }
+    },
+    "polygon": {
+        "ECDSARecover": { "_active": "mainnet" },
+        "MLDSA65Precompile": {
+            "_active": "proposal",
+            "precompile": "0x0000000000000000000000000000000000000113",
+            "input": "publicKey,signature,message"
+        }
+    },
+    "ethereum": {
+        "ECDSARecover": { "_active": "mainnet" },
+        "MLDSA65Precompile": {
+            "_active": "proposal",
+            "precompile": "0x0000000000000000000000000000000000000013",
+            "input": "publicKey,signature,message"
+        },
+        "MLDSA44Precompile": {
+            "_active": "proposal",
+            "precompile": "0x0000000000000000000000000000000000000012",
+            "input": "publicKey,signature,message"
+        }
+    },
+    "binance": {
+        "ECDSARecover": { "_active": "mainnet" },
+        "MLDSA65Precompile": {
+            "_active": "testnet",
+            "precompile": "0x0000000000000000000000000000000000000071",
+            "input": "publicKey,message,signature"
+        }
+    },
+    "devnet": {
+        "ECDSARecover": { "_active": "mainnet" },
+        "MLDSA65Solidity": { "_active": "proposal" }
+    }
+}

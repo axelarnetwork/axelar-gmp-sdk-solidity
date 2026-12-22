@@ -20,6 +20,8 @@ describe('BaseWeightedMultisig', () => {
     const dataHash = keccak256(arrayify(data));
     const defaultNonce = HashZero;
 
+    let signatureVerifier;
+
     let owner;
     let signers;
 
@@ -43,14 +45,26 @@ describe('BaseWeightedMultisig', () => {
         };
         weightedSignersHash = keccak256(encodeWeightedSigners(weightedSigners));
 
+        signatureVerifier = await (await ethers.getContractFactory('DefaultSignatureVerifier', owner)).deploy();
+        await signatureVerifier.deployTransaction.wait(network.config.confirmations);
         multisigFactory = await ethers.getContractFactory('TestBaseWeightedMultisig', owner);
 
-        multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, weightedSigners);
+        multisig = await multisigFactory.deploy(
+            previousSignersRetention,
+            domainSeparator,
+            weightedSigners,
+            signatureVerifier.address,
+        );
         await multisig.deployTransaction.wait(network.config.confirmations);
     });
 
     it('should validate storage constants', async () => {
-        multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, weightedSigners);
+        multisig = await multisigFactory.deploy(
+            previousSignersRetention,
+            domainSeparator,
+            weightedSigners,
+            signatureVerifier.address,
+        );
         await multisig.deployTransaction.wait(network.config.confirmations);
     });
 
@@ -100,7 +114,12 @@ describe('BaseWeightedMultisig', () => {
     describe('rotateSigners', () => {
         describe('positive tests', () => {
             beforeEach(async () => {
-                multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, weightedSigners);
+                multisig = await multisigFactory.deploy(
+                    previousSignersRetention,
+                    domainSeparator,
+                    weightedSigners,
+                    signatureVerifier.address,
+                );
                 await multisig.deployTransaction.wait(network.config.confirmations);
             });
 
@@ -206,7 +225,12 @@ describe('BaseWeightedMultisig', () => {
 
         describe('negative tests', () => {
             before(async () => {
-                multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, weightedSigners);
+                multisig = await multisigFactory.deploy(
+                    previousSignersRetention,
+                    domainSeparator,
+                    weightedSigners,
+                    signatureVerifier.address,
+                );
                 await multisig.deployTransaction.wait(network.config.confirmations);
             });
 
@@ -407,7 +431,12 @@ describe('BaseWeightedMultisig', () => {
                     nonce: defaultNonce,
                 };
 
-                const multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, newSigners);
+                const multisig = await multisigFactory.deploy(
+                    previousSignersRetention,
+                    domainSeparator,
+                    newSigners,
+                    signatureVerifier.address,
+                );
                 await multisig.deployTransaction.wait(network.config.confirmations);
 
                 const proof = await getWeightedSignersProof(data, domainSeparator, newSigners, signers.slice(0, 1));
@@ -493,7 +522,12 @@ describe('BaseWeightedMultisig', () => {
         let multisig;
 
         before(async () => {
-            multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, weightedSigners);
+            multisig = await multisigFactory.deploy(
+                previousSignersRetention,
+                domainSeparator,
+                weightedSigners,
+                signatureVerifier.address,
+            );
             await multisig.deployTransaction.wait(network.config.confirmations);
 
             for (let i = 0; i <= previousSignersRetention + 1; i++) {
@@ -555,7 +589,12 @@ describe('BaseWeightedMultisig', () => {
     });
 
     it('should allow rotateSigners and validateProof with a randomized signer set', async () => {
-        const multisig = await multisigFactory.deploy(previousSignersRetention, domainSeparator, weightedSigners);
+        const multisig = await multisigFactory.deploy(
+            previousSignersRetention,
+            domainSeparator,
+            weightedSigners,
+            signatureVerifier.address,
+        );
         await multisig.deployTransaction.wait(network.config.confirmations);
 
         const maxSigners = 20;

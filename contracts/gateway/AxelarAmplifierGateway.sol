@@ -17,6 +17,7 @@ import { Upgradable } from '../upgradable/Upgradable.sol';
  * to send and receive cross-chain messages via the Axelar Amplifier protocol.
  * It handles cross-chain message passing (implemented by BaseAmplifierGateway),
  * and signer rotation (implemented by BaseWeightedMultisig).
+ * The signatures are verified by the chain's signature verifier, see `BaseWeightedMultisig` and `SignatureVerifier`.
  */
 contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, Upgradable, IAxelarAmplifierGateway {
     /// @dev This slot contains the storage for this contract in an upgrade-compatible manner
@@ -33,12 +34,14 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
      * @param previousSignersRetention_ The number of previous signers to retain
      * @param domainSeparator_ The domain separator for the signer proof
      * @param minimumRotationDelay_ The minimum delay required between rotations
+     * @param signatureVerifier_ The contract that verifies the signatures of the signers
      */
     constructor(
         uint256 previousSignersRetention_,
         bytes32 domainSeparator_,
-        uint256 minimumRotationDelay_
-    ) BaseWeightedMultisig(previousSignersRetention_, domainSeparator_, minimumRotationDelay_) {}
+        uint256 minimumRotationDelay_,
+        address signatureVerifier_
+    ) BaseWeightedMultisig(previousSignersRetention_, domainSeparator_, minimumRotationDelay_, signatureVerifier_) {}
 
     modifier onlyOperatorOrOwner() {
         address sender = msg.sender;

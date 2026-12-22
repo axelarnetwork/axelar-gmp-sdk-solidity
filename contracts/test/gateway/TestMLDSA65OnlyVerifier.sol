@@ -19,4 +19,8 @@ contract TestMLDSA65OnlyVerifier is MLDSA65Precompile {
     function _mlDsa65Precompile() internal view override returns (address) {
         return precompile;
     }
+
+    function _mlDsa65PrecompileMessageFirst() internal pure override returns (bool) {
+        return false;
+    }
 }

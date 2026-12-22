@@ -93,24 +93,4 @@ abstract contract SignatureVerifier is ISignatureVerifier {
             result[i + 1] = algorithms[i];
         }
     }
-
-    /**
-     * @dev Verifies with a precompile that takes publicKey || signature || message and returns 32 bytes: 1 for a valid
-     * signature, 0 otherwise. That is the interface of Polygon PoS's ML-DSA-65 precompile (0xPolygon/bor#2516) and of
-     * EIP-8355's ML-DSA precompiles. Any other result, such as the empty output of an address without a precompile,
-     * counts as invalid, so a verifier deployed with a wrong address, or on a chain before the precompile is activated,
-     * rejects every signature rather than accepting one.
-     */
-    function _verifyWithPrecompile(
-        address precompile,
-        bytes memory publicKey,
-        bytes calldata signature,
-        bytes32 messageHash
-    ) internal view returns (bool) {
-        (bool success, bytes memory result) = precompile.staticcall(
-            abi.encodePacked(publicKey, signature, messageHash)
-        );
-
-        return success && result.length == 32 && abi.decode(result, (uint256)) == 1;
-    }
 }

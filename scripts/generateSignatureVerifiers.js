@@ -7,14 +7,21 @@
 // config.json maps each chain to the mix-ins its verifier inherits, one per algorithm, with their parameters:
 //   {
 //     "polygon": {
-//       "ECDSARecover": {},
-//       "MLDSA65Precompile": { "precompile": "0x0000000000000000000000000000000000000113" }
+//       "ECDSARecover": { "_active": "mainnet" },
+//       "MLDSA65Precompile": {
+//         "_active": "proposal",
+//         "precompile": "0x0000000000000000000000000000000000000113",
+//         "input": "publicKey,signature,message"
+//       }
 //     }
 //   }
 // A mix-in knows its algorithm, so the config has no algorithm numbers. The gateway sends every signature to its
 // verifier, ECDSA ones included, so a chain whose signers sign with ECDSA lists ECDSARecover. A chain's verifier is
 // `<Chain>SignatureVerifier`, such as `PolygonSignatureVerifier`, with its parameters as constants: it has no
-// constructor arguments, and all that it accepts is in its code.
+// constructor arguments, and all that it accepts is in its code. "_active" notes how far a mix-in's algorithm is live
+// on the chain ("proposal", "testnet" or "mainnet"), for the reader: the generator ignores it. A precompile's "input"
+// is the order in which it takes its arguments, as precompiles differ in it: "publicKey,signature,message" (Polygon
+// PoS's bor#2516, EIP-8355) or "publicKey,message,signature" (BNB Smart Chain's BEP-736).
 
 const fs = require('fs');
 const path = require('path');
@@ -24,13 +31,25 @@ const VERIFIERS_DIR = path.join(__dirname, '..', 'contracts', 'governance', 'sig
 const CONFIG = path.join(VERIFIERS_DIR, 'config.json');
 const GENERATED_DIR = path.join(VERIFIERS_DIR, 'generated');
 
-// The mix-ins, by algorithm number, with their algorithm and parameters: each parameter is an address that the
-// generated contract returns as a constant from the internal function named here
+// The input orders of precompiles, and whether each takes the message before the signature
+const INPUTS = {
+    'publicKey,signature,message': false,
+    'publicKey,message,signature': true,
+};
+
+// A precompile's parameters: its address and its input order, which the generated contract returns as constants from
+// the internal functions named here
+const precompileParameters = (fn) => ({
+    precompile: { type: 'address', fn },
+    input: { type: 'input', fn: `${fn}MessageFirst` },
+});
+
+// The mix-ins, by algorithm number, with their algorithm and parameters
 const MIXINS = {
     ECDSARecover: { algorithm: 'ECDSA', parameters: {} },
-    MLDSA65Precompile: { algorithm: 'ML-DSA-65', parameters: { precompile: '_mlDsa65Precompile' } },
+    MLDSA65Precompile: { algorithm: 'ML-DSA-65', parameters: precompileParameters('_mlDsa65Precompile') },
     MLDSA65Solidity: { algorithm: 'ML-DSA-65', parameters: {} },
-    MLDSA44Precompile: { algorithm: 'ML-DSA-44', parameters: { precompile: '_mlDsa44Precompile' } },
+    MLDSA44Precompile: { algorithm: 'ML-DSA-44', parameters: precompileParameters('_mlDsa44Precompile') },
 };
 
 const CHAIN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -83,17 +102,30 @@ const parseConfig = (config) => {
 
             if (!isObject(parameters)) throw new Error(`${chain}: the parameters of ${mixin} must be an object`);
 
-            for (const parameter of Object.keys(parameters)) {
+            for (const parameter of Object.keys(parameters).filter((key) => key !== '_active')) {
                 if (!Object.prototype.hasOwnProperty.call(expected, parameter)) {
                     throw new Error(`${chain}: ${mixin} has no parameter ${parameter}`);
                 }
             }
 
-            for (const parameter of Object.keys(expected)) {
+            for (const [parameter, { type }] of Object.entries(expected)) {
+                const value = parameters[parameter];
+
+                if (type === 'input') {
+                    if (!Object.prototype.hasOwnProperty.call(INPUTS, value)) {
+                        throw new Error(
+                            `${chain}: ${mixin}.${parameter} must be one of ${Object.keys(INPUTS).join(' or ')}`,
+                        );
+                    }
+
+                    checked[mixin] = { ...checked[mixin], [parameter]: value };
+                    continue;
+                }
+
                 let address;
 
                 try {
-                    address = getAddress(parameters[parameter]);
+                    address = getAddress(value);
                 } catch {
                     throw new Error(`${chain}: ${mixin}.${parameter} must be an address`);
                 }
@@ -128,8 +160,14 @@ const generateContract = ({ chain, name, mixins }) => {
         .join('; ');
 
     const constants = mixins.flatMap(({ mixin, parameters }) =>
-        Object.entries(MIXINS[mixin].parameters).map(
-            ([parameter, fn]) => `
+        Object.entries(MIXINS[mixin].parameters).map(([parameter, { type, fn }]) =>
+            type === 'input'
+                ? `
+    // ${parameters[parameter]}
+    function ${fn}() internal pure override returns (bool) {
+        return ${INPUTS[parameters[parameter]]};
+    }`
+                : `
     function ${fn}() internal pure override returns (address) {
         return ${parameters[parameter]};
     }`,

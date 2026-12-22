@@ -24,8 +24,16 @@ contract TestPrecompileVerifier is MLDSA44Precompile, MLDSA65Precompile, ECDSARe
         return mlDsa65;
     }
 
+    function _mlDsa65PrecompileMessageFirst() internal pure override returns (bool) {
+        return false;
+    }
+
     function _mlDsa44Precompile() internal view override returns (address) {
         return mlDsa44;
+    }
+
+    function _mlDsa44PrecompileMessageFirst() internal pure override returns (bool) {
+        return false;
     }
 
     function _recoverSigner(

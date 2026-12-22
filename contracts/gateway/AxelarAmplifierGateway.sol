@@ -123,6 +123,23 @@ contract AxelarAmplifierGateway is BaseAmplifierGateway, BaseWeightedMultisig, U
     }
 
     /**
+     * @notice Stores public keys of signers, signed by the Axelar signers.
+     * @dev A verifier whose signatures don't reveal its public key (e.g. ML-DSA-65) has Axelar sign its key, so proofs
+     * can refer to it by address instead of carrying the key (see `BaseWeightedMultisig`). The keys don't have to
+     * belong to the current or next signers. Each key is stored under the signer address derived from it; keys
+     * already stored are skipped. Like `approveMessages`, any signers still in retention can sign.
+     * @param publicKeys The public keys to store.
+     * @param proof The proof signed by the Axelar signers for this command.
+     */
+    function storePublicKeys(bytes[] calldata publicKeys, Proof calldata proof) external {
+        bytes32 dataHash = keccak256(abi.encode(CommandType.StorePublicKeys, publicKeys));
+
+        _validateProof(dataHash, proof);
+
+        _storePublicKeys(publicKeys);
+    }
+
+    /**
      * @notice Pauses or unpauses the gateway. Callable by the operator (emergency EOA)
      * or the owner (governance contract or EOA).
      * @dev Pause freezes `callContract` and gates `validateMessage` / `validateContractCall`

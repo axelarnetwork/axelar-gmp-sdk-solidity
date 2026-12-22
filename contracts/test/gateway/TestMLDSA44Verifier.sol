@@ -21,6 +21,10 @@ contract TestMLDSA44Verifier is MLDSA44Precompile, ECDSARecover {
         return precompile;
     }
 
+    function _mlDsa44PrecompileMessageFirst() internal pure override returns (bool) {
+        return false;
+    }
+
     function _recoverSigner(
         bytes32 messageHash,
         uint8 algorithm,

@@ -13,13 +13,17 @@ const {
 const BLOCK_GAS_LIMIT = 1000000000;
 const callOptions = { gasLimit: 900000000 };
 
-describe('MLDSA65Verifier', () => {
+// ML-DSA-65 in Solidity runs out of memory under coverage's instrumentation (tens of millions of gas per signature)
+describe('MLDSA65Verifier [ @skip-on-coverage ]', () => {
     let verifier;
 
     const verify = (publicKey, message, signature) => verifier.verify(publicKey, message, signature, callOptions);
 
     before(async () => {
-        await network.provider.send('evm_setBlockGasLimit', [ethers.utils.hexlify(BLOCK_GAS_LIMIT)]);
+        // only raise it: coverage runs with a higher limit, which the later test files need
+        if ((await ethers.provider.getBlock('latest')).gasLimit.lt(BLOCK_GAS_LIMIT)) {
+            await network.provider.send('evm_setBlockGasLimit', [ethers.utils.hexlify(BLOCK_GAS_LIMIT)]);
+        }
 
         const factory = await ethers.getContractFactory('TestMLDSA65Verifier');
         verifier = await factory.deploy();
@@ -72,6 +76,35 @@ describe('MLDSA65Verifier', () => {
             const bad = Uint8Array.from(signature);
             bad[3308] = 56;
             expect(await verify(pubKey, message, bad)).to.be.false;
+        });
+
+        // The hint is omega (55) indices then the running count per polynomial (FIPS 204 HintBitUnpack). These encode
+        // the same hint as the valid signature, so only the encoding checks reject them: without them, a signature
+        // would have more than one valid encoding.
+        it('rejects a hint encoding with a nonzero unused byte', async () => {
+            const hint = 3248;
+            const total = signature[hint + 55 + 5];
+            expect(total).to.be.below(55);
+
+            const bad = Uint8Array.from(signature);
+            bad[hint + 54] = 7;
+            expect(mlDsa65.verify(bad, message, pubKey)).to.be.false;
+            expect(await verify(pubKey, message, bad)).to.be.false;
+        });
+
+        it('rejects a hint encoding with indices out of order or repeated', async () => {
+            // the first polynomial has more than one hint index: swap its first two, then repeat its first one
+            const hint = 3248;
+            expect(signature[hint + 55]).to.be.above(1);
+
+            const swapped = Uint8Array.from(signature);
+            [swapped[hint], swapped[hint + 1]] = [swapped[hint + 1], swapped[hint]];
+            expect(mlDsa65.verify(swapped, message, pubKey)).to.be.false;
+            expect(await verify(pubKey, message, swapped)).to.be.false;
+
+            const repeated = Uint8Array.from(signature);
+            repeated[hint + 1] = repeated[hint];
+            expect(await verify(pubKey, message, repeated)).to.be.false;
         });
     });
 

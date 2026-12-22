@@ -40,6 +40,9 @@ const POLYGON_ML_DSA_65 = '0x0000000000000000000000000000000000000113';
 // EIP-8355's ML-DSA-44 and ML-DSA-65 precompiles: stand-ins that accept the inputs the test allows
 const EIP8355_ML_DSA_44 = '0x0000000000000000000000000000000000000012';
 const EIP8355_ML_DSA_65 = '0x0000000000000000000000000000000000000013';
+// BNB Smart Chain's ML-DSA-65 precompile (BEP-736), which takes the message before the signature: a stand-in that
+// accepts the inputs the test allows
+const BINANCE_ML_DSA_65 = '0x0000000000000000000000000000000000000071';
 
 describe('AxelarAmplifierGateway with signature verifiers', () => {
     const domainSeparator = keccak256(toUtf8Bytes('chain' + 'router' + 'axelar-1'));
@@ -57,6 +60,7 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
 
     // the generated verifiers (see contracts/governance/signature-verifiers/config.json)
     let polygonVerifier; // PolygonSignatureVerifier: ECDSA, ML-DSA-65 at Polygon's precompile
+    let binanceVerifier; // BinanceSignatureVerifier: ECDSA, ML-DSA-65 at BNB Smart Chain's precompile
     let eip8355Verifier44; // TestMLDSA44Verifier: ECDSA, ML-DSA-44 at EIP-8355's precompile
     let eip8355Verifier; // EthereumSignatureVerifier: ECDSA, ML-DSA-65 and ML-DSA-44 at EIP-8355's precompiles
     let solidityVerifier; // DevnetSignatureVerifier: ECDSA, ML-DSA-65 in Solidity
@@ -124,9 +128,9 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         return { signers: weightedSigners, signatures };
     };
 
-    // allows the inputs (publicKey || signature || message) that an allowlist stand-in gets for these ML-DSA entries,
-    // after checking each signature off chain
-    const allowEntries = async (precompile, messageHash, entries) => {
+    // allows the inputs (publicKey || signature || message, or with messageFirst publicKey || message || signature) that
+    // an allowlist stand-in gets for these ML-DSA entries, after checking each signature off chain
+    const allowEntries = async (precompile, messageHash, entries, messageFirst = false) => {
         const standIn = allowlist.attach(precompile);
 
         for (const entry of entries) {
@@ -140,7 +144,8 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
 
             if (!scheme.scheme.verify(signature, messageHash, publicKey)) continue;
 
-            await (await standIn.allow(keccak256(hexConcat([publicKey, signature, messageHash])))).wait();
+            const input = messageFirst ? [publicKey, messageHash, signature] : [publicKey, signature, messageHash];
+            await (await standIn.allow(keccak256(hexConcat(input)))).wait();
         }
     };
 
@@ -213,7 +218,10 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
     let ecdsaSet;
 
     before(async () => {
-        await network.provider.send('evm_setBlockGasLimit', [hexlify(BLOCK_GAS_LIMIT)]);
+        // only raise it: coverage runs with a higher limit, which the later test files need
+        if ((await ethers.provider.getBlock('latest')).gasLimit.lt(BLOCK_GAS_LIMIT)) {
+            await network.provider.send('evm_setBlockGasLimit', [hexlify(BLOCK_GAS_LIMIT)]);
+        }
 
         [owner, operator, other, ...ecdsaWallets] = await ethers.getSigners();
         ecdsaSigners = sortedByAddress(ecdsaWallets.slice(0, 3));
@@ -230,9 +238,11 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         await allowlist.deployTransaction.wait(network.config.confirmations);
         await setCode(EIP8355_ML_DSA_44, allowlist);
         await setCode(EIP8355_ML_DSA_65, allowlist);
+        await setCode(BINANCE_ML_DSA_65, allowlist);
 
         // the verifiers generated from config.json, with the precompile addresses of the stand-ins
         polygonVerifier = await deployVerifier('PolygonSignatureVerifier');
+        binanceVerifier = await deployVerifier('BinanceSignatureVerifier');
         eip8355Verifier = await deployVerifier('EthereumSignatureVerifier');
         solidityVerifier = await deployVerifier('DevnetSignatureVerifier');
         ecdsaVerifier = await deployVerifier('DefaultSignatureVerifier');
@@ -367,7 +377,9 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe('ML-DSA-65 verified in Solidity (DevnetSignatureVerifier)', () => {
+    // the describes marked @skip-on-coverage verify ML-DSA-65 in Solidity (the Solidity verifier or Polygon's stand-in),
+    // which runs out of memory under coverage's instrumentation
+    describe('ML-DSA-65 verified in Solidity (DevnetSignatureVerifier) [ @skip-on-coverage ]', () => {
         let gateway;
 
         before(async () => {
@@ -482,7 +494,7 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe("ML-DSA-65 verified by Polygon's precompile (PolygonSignatureVerifier)", () => {
+    describe("ML-DSA-65 verified by Polygon's precompile (PolygonSignatureVerifier) [ @skip-on-coverage ]", () => {
         let gateway;
 
         before(async () => {
@@ -539,7 +551,48 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe('precompile results', () => {
+    describe("ML-DSA-65 verified by BNB Smart Chain's precompile (BinanceSignatureVerifier)", () => {
+        it('should have its precompile and algorithms', async () => {
+            expect(await binanceVerifier.mlDsa65Precompile()).to.equal(BINANCE_ML_DSA_65);
+            expect(await binanceVerifier.mlDsa65PrecompileMessageFirst()).to.be.true;
+            expect(await polygonVerifier.mlDsa65PrecompileMessageFirst()).to.be.false;
+            expect(await binanceVerifier.supportedSignatureAlgorithms()).to.deep.equal([
+                ALGORITHM_ECDSA,
+                ALGORITHM_ML_DSA_65,
+            ]);
+        });
+
+        it('should send the precompile the message before the signature', async () => {
+            const gateway = await deployGateway(binanceVerifier, setA);
+            const messages = [message(24)];
+            const data = approveMessagesData(messages);
+            const proof = await proofOf(gateway, data, setA, signersA.slice(0, 2));
+            const { messageHash } = await signingOf(gateway, data, setA);
+
+            // the layout of Polygon's and EIP-8355's precompiles is not the one BNB's gets
+            await allowEntries(BINANCE_ML_DSA_65, messageHash, proof.signatures);
+
+            await expect(gateway.approveMessages(messages, proof, gasOptions))
+                .to.be.revertedWithCustomError(binanceVerifier, 'SignatureVerificationFailed')
+                .withArgs(ALGORITHM_ML_DSA_65);
+
+            await allowEntries(BINANCE_ML_DSA_65, messageHash, proof.signatures, true);
+
+            await expect(gateway.approveMessages(messages, proof, gasOptions)).to.emit(gateway, 'MessageApproved');
+            expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+
+        it('should still accept ECDSA signers', async () => {
+            const gateway = await deployGateway(binanceVerifier, ecdsaSet);
+            const messages = [message(25)];
+            const proof = await proofOf(gateway, approveMessagesData(messages), ecdsaSet, ecdsaSigners.slice(0, 2));
+
+            await gateway.approveMessages(messages, proof);
+            expect(await isApproved(gateway, messages[0])).to.be.true;
+        });
+    });
+
+    describe('precompile results [ @skip-on-coverage ]', () => {
         const messageHash = arrayify(keccak256(toUtf8Bytes('message')));
         const signer = mlDsaSigner(ML_DSA_65, 'precompile');
         const entry = hexConcat(['0x02', signer.publicKey, mlDsa65.sign(messageHash, signer.secretKey)]);
@@ -787,7 +840,7 @@ describe('AxelarAmplifierGateway with signature verifiers', () => {
         });
     });
 
-    describe('upgrades', () => {
+    describe('upgrades [ @skip-on-coverage ]', () => {
         it('should upgrade an ECDSA gateway, rotate to ML-DSA-65 signers and back to ECDSA', async () => {
             const gateway = await deployGateway(ecdsaVerifier, ecdsaSet);
 
